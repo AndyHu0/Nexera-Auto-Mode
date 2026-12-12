@@ -36,11 +36,11 @@ if errorlevel 1 (
 
 if not exist "dist" mkdir "dist"
 copy /Y "%TEMP%\nexora_dist\!EXE_NAME!.exe" "dist\!EXE_NAME!.exe" >nul
-if exist "releases\*_!APP_VERSION!.md" (
-    copy /Y "releases\*_!APP_VERSION!.md" "dist\" >nul
-    echo [Notes] Copied release notes for !APP_VERSION! to dist
+if exist "releases\change_!APP_VERSION!.md" (
+    copy /Y "releases\change_!APP_VERSION!.md" "dist\" >nul
+    echo [Notes] Copied releases\change_!APP_VERSION!.md to dist
 ) else (
-    echo [Warn] No release notes found: releases\*_!APP_VERSION!.md
+    echo [Warn] No release notes found: releases\change_!APP_VERSION!.md
 )
 echo [Done] Built dist\!EXE_NAME!.exe successfully!
 pause
