@@ -1,0 +1,641 @@
+﻿"""Nexora V1.1.0-Beta 主視窗框架：可收合窄圖示側欄、左下角設定入口、Flexoki 多色系與流暢分頁切換。"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+import sys
+from tkinter import messagebox
+from typing import Optional
+import customtkinter as ctk
+
+from src.core.machine_profiles import MachineProfileManager
+from src.core.scheduler import SchedulerEngine
+from src.core.task_manager import TaskManager
+from src.core.tool_installer import ToolInstaller
+from src.models import AppSettings, LogEntry, UIEvent
+from src.storage import ConfigStorage
+from src.ui import theme
+from src.ui.views.scheduler_view import SchedulerView
+from src.ui.views.settings_view import SettingsView
+from src.ui.views.workbench_view import WorkbenchView
+from src.utils.win_admin import relaunch_as_admin
+
+logger = logging.getLogger(__name__)
+
+APP_NAME = "Nexora"
+APP_VERSION = "V1.1.0-Beta"
+
+SIDEBAR_EXPANDED_WIDTH = 198
+SIDEBAR_COLLAPSED_WIDTH = 62
+POLL_INTERVAL_ACTIVE_MS = 50
+POLL_INTERVAL_IDLE_MS = 220
+
+
+class App(ctk.CTk):
+    def __init__(self, project_root: Path) -> None:
+        self.project_root = project_root
+        self.storage = ConfigStorage(project_root / "config")
+        self.settings: AppSettings = self.storage.load_settings()
+
+        ctk.set_appearance_mode(self.settings.appearance_mode)
+        flexoki_json = self._resolve_asset_path("flexoki_theme.json")
+        if flexoki_json is not None:
+            ctk.set_default_color_theme(str(flexoki_json))
+        else:
+            ctk.set_default_color_theme("blue")
+        theme.apply_color_scheme(self.settings.color_scheme)
+
+        super().__init__()
+
+        self.title(f"{APP_NAME} {APP_VERSION} · 二遊自動化整合器")
+        self.geometry(self.settings.window_geometry)
+        self.minsize(980, 620)
+        self.configure(fg_color=theme.BG_MAIN)
+        self._logo_ctk_image: Optional[ctk.CTkImage] = None
+        self._window_icon_photo: object = None
+        self._apply_window_icon()
+
+        self.task_manager = TaskManager(self.storage, self.settings, project_root=self.project_root)
+        self.tool_installer = ToolInstaller(self.project_root, self.task_manager)
+        self.machine_profiles = MachineProfileManager(self.storage.config_dir, self.project_root)
+        # 跨電腦隨身啟動時，自動套用這台電腦的遊戲主程式路徑紀錄
+        try:
+            self.machine_profiles.apply_current_machine_profile()
+        except Exception as exc:
+            logger.warning("套用本機遊戲路徑設定檔失敗：%s", exc)
+        self.scheduler = SchedulerEngine(
+            storage=self.storage,
+            task_manager=self.task_manager,
+            on_triggered=lambda rule, count: self.task_manager.event_queue.put(
+                UIEvent(
+                    kind="schedule_triggered",
+                    payload={"rule_id": rule.id, "count": count},
+                )
+            ),
+        )
+
+        self._nav_buttons: dict[str, theme.FlatButton] = {}
+        self._nav_meta: dict[str, tuple[str, str]] = {
+            "dashboard": ("⊞", "任務工作台"),
+            "scheduler": ("◷", "定時排程"),
+            "settings": ("⚙", "設定"),
+        }
+        self._views: dict[str, ctk.CTkFrame] = {}
+        self.dashboard_view: Optional[WorkbenchView] = None
+        self.scheduler_view: Optional[SchedulerView] = None
+        self.settings_view: Optional[SettingsView] = None
+        self._active_tab: str = "dashboard"
+        self._mounted_tab: Optional[str] = None
+        self._scheduler_dirty: bool = False
+        self._tools_dirty: bool = False
+        self._sidebar_collapsed: bool = bool(self.settings.sidebar_collapsed)
+        self._settings_save_after_id: Optional[str] = None
+        self._settings_dirty: bool = False
+        self._mini_status_tooltip_text: str = "狀態：全部待機中"
+
+        self._build_layout(initial_tab="dashboard")
+        self._bind_shortcuts()
+        self.scheduler.start()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(POLL_INTERVAL_ACTIVE_MS, self._poll_events)
+
+    def _resolve_asset_path(self, filename: str) -> Optional[Path]:
+        candidates: list[Path] = []
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "assets" / filename)
+        candidates.append(self.project_root / "assets" / filename)
+        candidates.append(Path(__file__).resolve().parents[2] / "assets" / filename)
+        for cand in candidates:
+            if cand.is_file():
+                return cand
+        return None
+
+    def _apply_window_icon(self) -> None:
+        ico_path = self._resolve_asset_path("nexora.ico") or self._resolve_asset_path("gaming_hub.ico")
+        png_path = self._resolve_asset_path("nexora.png") or self._resolve_asset_path("gaming_hub.png")
+
+        if png_path is not None:
+            try:
+                from PIL import Image, ImageTk
+
+                self._window_icon_photo = ImageTk.PhotoImage(Image.open(png_path))
+                self.iconphoto(True, self._window_icon_photo)
+            except Exception:
+                pass
+
+        if ico_path is None:
+            return
+        ico_str = str(ico_path)
+
+        def _set_ico() -> None:
+            try:
+                self.iconbitmap(ico_str)
+                self.wm_iconbitmap(default=ico_str)
+            except Exception:
+                pass
+
+        _set_ico()
+        # CustomTkinter 會在視窗初始化後約 200ms 嘗試套用預設圖示，延遲再強制套用一次確保生效
+        self.after(250, _set_ico)
+
+    def _load_sidebar_logo(self) -> Optional[ctk.CTkImage]:
+        png_path = self._resolve_asset_path("nexora.png") or self._resolve_asset_path("gaming_hub.png")
+        if png_path is None:
+            return None
+        try:
+            from PIL import Image
+
+            img = Image.open(png_path)
+            self._logo_ctk_image = ctk.CTkImage(light_image=img, dark_image=img, size=(28, 28))
+            return self._logo_ctk_image
+        except Exception:
+            return None
+
+    def _build_layout(self, initial_tab: str = "dashboard") -> None:
+        initial_w = SIDEBAR_COLLAPSED_WIDTH if self._sidebar_collapsed else SIDEBAR_EXPANDED_WIDTH
+        self.grid_columnconfigure(0, weight=0, minsize=initial_w)
+        self.grid_columnconfigure(1, weight=0, minsize=1)
+        self.grid_columnconfigure(2, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        # 左側可收合窄圖示側欄（收合 62px / 展開 198px）
+        self.sidebar = ctk.CTkFrame(
+            self,
+            width=initial_w,
+            corner_radius=0,
+            fg_color=theme.BG_SIDEBAR,
+        )
+        self.sidebar.grid(row=0, column=0, sticky="nsew")
+        self.sidebar.grid_propagate(False)
+        self.sidebar.grid_rowconfigure(3, weight=1)
+        self.sidebar.grid_columnconfigure(0, weight=1)
+
+        # 側欄與主內容之間的 1px 分隔線
+        theme.FlatFrame(self, width=1, fg_color=theme.BORDER_CARD).grid(row=0, column=1, sticky="ns")
+
+        # 左上角：固定於左側 11px 的欄目開關圖示 (☰) + 展開時顯示品牌 Logo 與 Nexora 標題
+        self.top_bar = theme.FlatFrame(self.sidebar, fg_color=theme.BG_SIDEBAR)
+        self.top_bar.grid(row=0, column=0, sticky="ew", padx=0, pady=(14, 16))
+        self.top_bar.grid_columnconfigure(0, weight=0)
+        self.top_bar.grid_columnconfigure(1, weight=1)
+
+        self.sidebar_toggle_btn = ctk.CTkButton(
+            self.top_bar,
+            text="☰",
+            width=40,
+            height=38,
+            corner_radius=8,
+            font=(theme.FONT_FAMILY, 17, "bold"),
+            bg_color=theme.BG_SIDEBAR,
+            fg_color=theme.BG_CARD,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.TEXT_PRIMARY,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+            command=self.toggle_sidebar,
+        )
+        self.sidebar_toggle_btn.grid(row=0, column=0, sticky="w", padx=(11, 0))
+        theme.attach_tooltip(
+            self.sidebar_toggle_btn,
+            lambda: "展開側欄" if self._sidebar_collapsed else "收合側欄",
+        )
+
+        self.brand_box = theme.FlatFrame(self.top_bar, fg_color=theme.BG_SIDEBAR)
+        self.brand_box.grid(row=0, column=1, sticky="ew", padx=(8, 10))
+        self.brand_box.grid_columnconfigure(1, weight=1)
+
+        logo_img = self._load_sidebar_logo()
+        if logo_img is not None:
+            ctk.CTkLabel(self.brand_box, text="", image=logo_img, bg_color=theme.BG_SIDEBAR).grid(
+                row=0, column=0, rowspan=2, padx=(0, 6), sticky="w"
+            )
+
+        theme.FlatLabel(
+            self.brand_box,
+            text=APP_NAME,
+            font=(theme.FONT_FAMILY, 16, "bold"),
+            fg_color=theme.BG_SIDEBAR,
+            text_color=theme.TEXT_PRIMARY,
+            anchor="w",
+        ).grid(row=0, column=1, sticky="ew")
+        theme.FlatLabel(
+            self.brand_box,
+            text=APP_VERSION,
+            font=(theme.MONO_FONT_FAMILY, 10),
+            fg_color=theme.BG_SIDEBAR,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+        ).grid(row=1, column=1, sticky="ew")
+
+        # 精簡主導覽（僅保留：任務工作台、定時排程）
+        for idx, key in enumerate(("dashboard", "scheduler"), start=1):
+            btn = theme.FlatButton(
+                self.sidebar,
+                text="",
+                fg_color=theme.BG_SIDEBAR,
+                hover_color=theme.NEUTRAL_BTN,
+                text_color=theme.TEXT_PRIMARY,
+                padx=8,
+                pady=9,
+                command=lambda k=key: self.show_tab(k),
+            )
+            btn.grid(row=idx, column=0, sticky="ew", padx=11 if self._sidebar_collapsed else 10, pady=4)
+            self._nav_buttons[key] = btn
+            shortcut_num = 1 if key == "dashboard" else 2
+            theme.attach_tooltip(
+                btn,
+                lambda k=key, n=shortcut_num: f"{self._nav_meta[k][1]} (Ctrl+{n})" if self._sidebar_collapsed else "",
+            )
+
+        # 左下角底部區：展開時顯示精簡運行狀態 + 固定建置於窄側欄上的 ⚙ 設定按鈕
+        self.sidebar_footer = theme.FlatFrame(self.sidebar, fg_color=theme.BG_SIDEBAR)
+        self.sidebar_footer.grid(row=4, column=0, sticky="ew", padx=10, pady=(8, 14))
+        self.sidebar_footer.grid_columnconfigure(0, weight=1)
+
+        self.status_card = ctk.CTkFrame(
+            self.sidebar_footer,
+            bg_color=theme.BG_SIDEBAR,
+            fg_color=theme.BG_CARD,
+            corner_radius=8,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+        )
+        self.status_card.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+
+        theme.FlatLabel(
+            self.status_card,
+            text=f"💻 {self.machine_profiles.machine_id}",
+            font=(theme.MONO_FONT_FAMILY, 10),
+            fg_color=theme.BG_CARD,
+            text_color=theme.TEXT_MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=10, pady=(7, 2))
+
+        self.queue_badge = theme.FlatLabel(
+            self.status_card,
+            text="狀態：全部待機中",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.BG_CARD,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+        )
+        self.queue_badge.pack(fill="x", padx=10, pady=(0, 7))
+
+        # 收合側欄時的迷你狀態指示點（讓使用者一眼辨識是否有任務運行中）
+        self.mini_status_dot = theme.FlatLabel(
+            self.sidebar_footer,
+            text="●",
+            font=(theme.FONT_FAMILY, 13),
+            fg_color=theme.BG_SIDEBAR,
+            text_color=theme.TEXT_MUTED,
+            anchor="center",
+            pady=4,
+        )
+        self.mini_status_dot.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        theme.attach_tooltip(self.mini_status_dot, lambda: self._mini_status_tooltip_text)
+
+        # 左下角設定齒輪按鈕（收合只顯 ⚙、展開顯示 ⚙  設定）
+        self.settings_btn = theme.FlatButton(
+            self.sidebar_footer,
+            text="",
+            fg_color=theme.BG_SIDEBAR,
+            hover_color=theme.NEUTRAL_BTN,
+            text_color=theme.TEXT_PRIMARY,
+            padx=8,
+            pady=9,
+            command=lambda: self.show_tab("settings"),
+        )
+        self.settings_btn.grid(row=1, column=0, sticky="ew")
+        self._nav_buttons["settings"] = self.settings_btn
+        theme.attach_tooltip(
+            self.settings_btn,
+            lambda: "設定 (Ctrl+3)" if self._sidebar_collapsed else "",
+        )
+
+        # 右側主內容區（明確底色 + 單一掛載 + 零 Canvas，避免多層疊圖破圖與重繪卡頓）
+        self.content = theme.FlatFrame(self, fg_color=theme.BG_MAIN)
+        self.content.grid(row=0, column=2, sticky="nsew")
+        self.content.grid_columnconfigure(0, weight=1)
+        self.content.grid_rowconfigure(0, weight=1)
+
+        self._mounted_tab = None
+        self._apply_sidebar_visual_state()
+        self.show_tab(initial_tab)
+
+    def _get_or_create_view(self, tab_key: str) -> ctk.CTkFrame:
+        view = self._views.get(tab_key)
+        if view is not None:
+            return view
+
+        if tab_key == "dashboard":
+            self.dashboard_view = WorkbenchView(
+                self.content,
+                task_manager=self.task_manager,
+                scheduler=self.scheduler,
+                logs_dir=self.project_root / "logs",
+                machine_profiles=self.machine_profiles,
+                on_open_hub=lambda: self.show_tab("settings"),
+                on_tasks_mutated=self._on_tasks_mutated,
+            )
+            view = self.dashboard_view
+        elif tab_key == "scheduler":
+            self.scheduler_view = SchedulerView(
+                self.content,
+                task_manager=self.task_manager,
+                scheduler=self.scheduler,
+                on_switch_to_dashboard=lambda: self.show_tab("dashboard"),
+            )
+            self._scheduler_dirty = False
+            view = self.scheduler_view
+        elif tab_key == "settings":
+            self.settings_view = SettingsView(
+                self.content,
+                storage=self.storage,
+                settings=self.settings,
+                installer=self.tool_installer,
+                machine_id=self.machine_profiles.machine_id,
+                on_select_color_scheme=self.change_color_scheme,
+                on_toggle_dark_mode=self.set_dark_mode,
+                on_toggle_serialize=self.set_serialize_execution,
+                on_restart_as_admin=self._restart_as_admin,
+                on_tasks_mutated=self._on_tasks_mutated,
+            )
+            self._tools_dirty = False
+            view = self.settings_view
+        else:
+            raise ValueError(f"Unknown tab key: {tab_key}")
+
+        self._views[tab_key] = view
+        return view
+
+    # ------------------------------------------------------------------
+    # 全域快捷鍵與延遲存檔
+    # ------------------------------------------------------------------
+    def _bind_shortcuts(self) -> None:
+        self.bind("<Control-Key-1>", lambda _e: self.show_tab("dashboard"))
+        self.bind("<Control-Key-2>", lambda _e: self.show_tab("scheduler"))
+        self.bind("<Control-Key-3>", lambda _e: self.show_tab("settings"))
+        self.bind("<Control-f>", self._on_ctrl_f)
+        self.bind("<Control-F>", self._on_ctrl_f)
+
+    def _on_ctrl_f(self, _event: object = None) -> None:
+        if self._active_tab == "dashboard" and self.dashboard_view is not None:
+            self.dashboard_view.focus_log_search()
+
+    def _schedule_settings_save(self, delay_ms: int = 600) -> None:
+        self._settings_dirty = True
+        if self._settings_save_after_id is not None:
+            try:
+                self.after_cancel(self._settings_save_after_id)
+            except Exception:
+                pass
+        self._settings_save_after_id = self.after(delay_ms, self._flush_settings_save)
+
+    def _flush_settings_save(self) -> None:
+        self._settings_save_after_id = None
+        if not self._settings_dirty:
+            return
+        self._settings_dirty = False
+        try:
+            self.storage.save_settings(self.settings)
+        except Exception as exc:
+            logger.warning("寫入設定檔失敗：%s", exc)
+
+    # ------------------------------------------------------------------
+    # 可收合窄圖示側欄切換
+    # ------------------------------------------------------------------
+    def toggle_sidebar(self) -> None:
+        self._sidebar_collapsed = not self._sidebar_collapsed
+        self.settings.sidebar_collapsed = self._sidebar_collapsed
+        self._schedule_settings_save()
+        self._apply_sidebar_visual_state()
+
+    def _apply_sidebar_visual_state(self) -> None:
+        collapsed = self._sidebar_collapsed
+        target_w = SIDEBAR_COLLAPSED_WIDTH if collapsed else SIDEBAR_EXPANDED_WIDTH
+        nav_padx = 11 if collapsed else 10
+
+        self.grid_columnconfigure(0, weight=0, minsize=target_w)
+        self.sidebar.configure(width=target_w)
+        self.sidebar_footer.grid_configure(padx=nav_padx)
+
+        if collapsed:
+            self.brand_box.grid_remove()
+            self.status_card.grid_remove()
+            self.mini_status_dot.grid()
+        else:
+            self.brand_box.grid()
+            self.mini_status_dot.grid_remove()
+            self.status_card.grid()
+
+        for key, btn in self._nav_buttons.items():
+            icon, label = self._nav_meta[key]
+            if key != "settings":
+                btn.grid_configure(padx=nav_padx)
+            if collapsed:
+                btn.configure(
+                    text=icon,
+                    anchor="center",
+                    padx=2,
+                    pady=7,
+                    font=(theme.FONT_FAMILY, 17),
+                )
+            else:
+                btn.configure(
+                    text=f" {icon}   {label}",
+                    anchor="w",
+                    padx=10,
+                    pady=9,
+                    font=(theme.FONT_FAMILY, 13, "bold"),
+                )
+
+    def show_tab(self, tab_key: str) -> None:
+        # 舊版 "hub" 入口自動導向已整合工具下載的獨立設定頁
+        if tab_key == "hub":
+            tab_key = "settings"
+        if tab_key not in self._nav_meta:
+            return
+        if self._mounted_tab == tab_key:
+            return
+
+        prev_key = self._mounted_tab
+        if prev_key is not None and prev_key in self._views:
+            self._views[prev_key].grid_remove()
+
+        target_view = self._get_or_create_view(tab_key)
+        target_view.grid(row=0, column=0, sticky="nsew")
+        self._mounted_tab = tab_key
+        self._active_tab = tab_key
+
+        if prev_key is not None and prev_key in self._nav_buttons:
+            self._nav_buttons[prev_key].configure(
+                fg_color=theme.BG_SIDEBAR,
+                hover_color=theme.NEUTRAL_BTN,
+                text_color=theme.TEXT_PRIMARY,
+            )
+        if tab_key in self._nav_buttons:
+            self._nav_buttons[tab_key].configure(
+                fg_color=theme.ACCENT,
+                hover_color=theme.ACCENT_HOVER,
+                text_color="#FFFCF0",
+            )
+
+        if tab_key == "scheduler" and self.scheduler_view is not None:
+            if self._scheduler_dirty:
+                self.scheduler_view.refresh()
+                self._scheduler_dirty = False
+            from datetime import datetime
+
+            self.scheduler_view.clock_label.configure(
+                text=f"目前時間：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+            )
+        elif tab_key == "settings" and self._tools_dirty and self.settings_view is not None:
+            self.settings_view.refresh_tools()
+            self._tools_dirty = False
+
+    def _on_tasks_mutated(self) -> None:
+        if self.dashboard_view is not None:
+            self.dashboard_view.refresh()
+        if self.scheduler_view is not None and self._mounted_tab == "scheduler":
+            self.scheduler_view.refresh()
+            self._scheduler_dirty = False
+        else:
+            self._scheduler_dirty = True
+
+        if self.settings_view is not None and self._mounted_tab == "settings":
+            self.settings_view.refresh_tools()
+            self._tools_dirty = False
+        else:
+            self._tools_dirty = True
+
+    def set_serialize_execution(self, enabled: bool) -> None:
+        self.task_manager.set_serialize_execution(bool(enabled))
+
+    def set_dark_mode(self, is_dark: bool) -> None:
+        mode = "Dark" if is_dark else "Light"
+        if self.settings_view is not None:
+            self.settings_view.sync_dark_mode_ui(bool(is_dark))
+        if self.settings.appearance_mode == mode:
+            return
+        self.settings.appearance_mode = mode
+        ctk.set_appearance_mode(mode)
+        self.storage.save_settings(self.settings)
+        self.update_idletasks()
+
+    def change_color_scheme(self, scheme_id: str) -> None:
+        """免重啟即時原地切換 Flexoki 色系：僅更新強調色元件，零閃屏、零重建、保留捲動與未儲存欄位。"""
+        scheme = theme.apply_color_scheme(scheme_id)
+        if self.settings.color_scheme == scheme.id and self._mounted_tab is not None:
+            return
+        self.settings.color_scheme = scheme.id
+        self.storage.save_settings(self.settings)
+
+        active_btn = self._nav_buttons.get(self._active_tab)
+        if active_btn is not None:
+            active_btn.configure(
+                fg_color=theme.ACCENT,
+                hover_color=theme.ACCENT_HOVER,
+                text_color="#FFFCF0",
+            )
+
+        if self.dashboard_view is not None:
+            self.dashboard_view.apply_theme_colors()
+        if self.settings_view is not None:
+            self.settings_view.apply_theme_colors()
+        if self.scheduler_view is not None:
+            self.scheduler_view.apply_theme_colors()
+
+        self._update_sidebar_status()
+        self.update_idletasks()
+
+    def _restart_as_admin(self) -> None:
+        if self.task_manager.has_active_tasks():
+            if not messagebox.askyesno(
+                "以管理員重啟",
+                "目前仍有執行中或排隊中的任務，重啟前將先停止它們。是否繼續？",
+                parent=self,
+            ):
+                return
+            self.task_manager.stop_all()
+
+        entry_script = self.project_root / "main.py"
+        if relaunch_as_admin(entry_script):
+            self.scheduler.stop()
+            self.destroy()
+        else:
+            messagebox.showwarning("取消提權", "未能取得系統管理員權限，將維持目前模式繼續執行。", parent=self)
+
+    def _update_sidebar_status(self) -> None:
+        running = self.task_manager.get_running_count()
+        queued = len(self.task_manager.get_queue_snapshot())
+        if running or queued:
+            summary = f"執行中：{running} · 排隊：{queued}"
+            color = theme.SUCCESS if running else theme.ACCENT
+            self.queue_badge.configure(text=summary, text_color=color)
+            self.mini_status_dot.configure(text_color=color)
+            self._mini_status_tooltip_text = summary
+        else:
+            self.queue_badge.configure(text="狀態：全部待機中", text_color=theme.TEXT_SECONDARY)
+            self.mini_status_dot.configure(text_color=theme.TEXT_MUTED)
+            self._mini_status_tooltip_text = "狀態：全部待機中"
+
+    def _poll_events(self) -> None:
+        events = self.task_manager.drain_events(max_items=150)
+        log_batch: list[LogEntry] = []
+        status_changed = False
+
+        for ev in events:
+            if ev.kind == "log":
+                entry = ev.payload.get("entry")
+                if isinstance(entry, LogEntry):
+                    log_batch.append(entry)
+            elif ev.kind == "status":
+                status_changed = True
+                if self.dashboard_view is not None:
+                    self.dashboard_view.handle_status_event(
+                        task_id=ev.payload["task_id"],
+                        status=ev.payload["status"],
+                        last_run_at=ev.payload.get("last_run_at"),
+                        last_exit_code=ev.payload.get("last_exit_code"),
+                    )
+            elif ev.kind == "queue":
+                status_changed = True
+            elif ev.kind == "schedule_triggered":
+                if self.scheduler_view is not None and self._mounted_tab == "scheduler":
+                    self.scheduler_view.refresh()
+                else:
+                    self._scheduler_dirty = True
+
+        if log_batch and self.dashboard_view is not None:
+            self.dashboard_view.append_log_entries(log_batch)
+        if status_changed:
+            self._update_sidebar_status()
+
+        next_ms = (
+            POLL_INTERVAL_ACTIVE_MS
+            if (events or self.task_manager.has_active_tasks())
+            else POLL_INTERVAL_IDLE_MS
+        )
+        self.after(next_ms, self._poll_events)
+
+    def _on_close(self) -> None:
+        if self.task_manager.has_active_tasks():
+            if not messagebox.askyesno(
+                "確認關閉",
+                "目前仍有自動化任務正在執行或排隊中，關閉視窗將強制中止所有任務。\n確定要結束程式嗎？",
+                parent=self,
+            ):
+                return
+            self.task_manager.stop_all()
+
+        try:
+            self.settings.window_geometry = self.geometry()
+            self._settings_dirty = True
+            self._flush_settings_save()
+        except Exception as exc:
+            logger.warning("關閉視窗時儲存視窗幾何資訊失敗：%s", exc)
+
+        self.scheduler.stop()
+        self.destroy()

@@ -1,0 +1,475 @@
+"""任務工作台中欄：選中遊戲控制面板（啟動每日／開啟頁面設定／項目資訊／輔助工具列）。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable, Optional
+import customtkinter as ctk
+
+from src.models import TaskConfig, TaskStatus
+from src.ui import theme
+
+
+class TaskDetailPanel(ctk.CTkFrame):
+    """任務工作台中欄控制面板。"""
+
+    def __init__(
+        self,
+        parent: ctk.CTkBaseClass,
+        project_root: Path,
+        on_toggle_daily: Callable[[], None],
+        on_open_settings_gui: Callable[[], None],
+        on_open_folder: Callable[[], None],
+        on_edit: Callable[[], None],
+        on_delete: Callable[[], None],
+    ) -> None:
+        super().__init__(
+            parent,
+            fg_color=theme.BG_CARD,
+            corner_radius=10,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+        )
+        self.project_root = project_root
+        self._last_center_wrap_w: int = 0
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        # 頂部：遊戲徽章 + 狀態燈號 + 完整任務名稱
+        header = theme.FlatFrame(self, fg_color=theme.BG_CARD)
+        header.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 8))
+        header.grid_columnconfigure(0, weight=1)
+
+        self.game_badge = ctk.CTkLabel(
+            header,
+            text="",
+            font=(theme.FONT_FAMILY, 11, "bold"),
+            bg_color=theme.BG_CARD,
+            fg_color=theme.ACCENT_SOFT,
+            text_color=theme.ACCENT,
+            corner_radius=6,
+            height=22,
+            padx=8,
+        )
+        self.game_badge.grid(row=0, column=0, sticky="w")
+
+        status_wrap = theme.FlatFrame(header, fg_color=theme.BG_CARD)
+        status_wrap.grid(row=0, column=1, sticky="e")
+
+        self.dot = theme.FlatLabel(
+            status_wrap, text="●", font=(theme.FONT_FAMILY, 13), fg_color=theme.BG_CARD, text_color="#6B7280"
+        )
+        self.dot.pack(side="left", padx=(0, 4))
+        self.status_lbl = theme.FlatLabel(
+            status_wrap,
+            text="待機中",
+            font=(theme.FONT_FAMILY, 12, "bold"),
+            fg_color=theme.BG_CARD,
+            text_color=theme.TEXT_SECONDARY,
+        )
+        self.status_lbl.pack(side="left")
+
+        self.title_lbl = theme.FlatLabel(
+            header,
+            text="請選擇左側遊戲",
+            font=(theme.FONT_FAMILY, 16, "bold"),
+            fg_color=theme.BG_CARD,
+            text_color=theme.TEXT_PRIMARY,
+            anchor="w",
+            justify="left",
+            wraplength=240,
+        )
+        self.title_lbl.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+
+        # 主內容區（操作卡片 + 項目資訊）
+        self.body = ctk.CTkScrollableFrame(self, fg_color=theme.BG_CARD, corner_radius=0)
+        self.body.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 6))
+        self.body.grid_columnconfigure(0, weight=1)
+        body = self.body
+
+        theme.FlatLabel(
+            body,
+            text="項目操作",
+            font=(theme.FONT_FAMILY, 12, "bold"),
+            fg_color=theme.BG_CARD,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=4, pady=(2, 8))
+
+        # 操作卡片 1：啟動每日
+        daily_card = ctk.CTkFrame(
+            body,
+            fg_color=theme.BG_MAIN,
+            corner_radius=10,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+        )
+        daily_card.grid(row=1, column=0, sticky="ew", padx=2, pady=(0, 10))
+        daily_card.grid_columnconfigure(0, weight=1)
+
+        theme.FlatLabel(
+            daily_card,
+            text="啟動每日",
+            font=(theme.FONT_FAMILY, 15, "bold"),
+            fg_color=theme.BG_MAIN,
+            text_color=theme.TEXT_PRIMARY,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=(12, 6), pady=(12, 2))
+
+        self.daily_cmd_lbl = theme.FlatLabel(
+            daily_card,
+            text="請選擇左側遊戲項目",
+            font=(theme.MONO_FONT_FAMILY, 11),
+            fg_color=theme.BG_MAIN,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+            justify="left",
+            wraplength=130,
+        )
+        self.daily_cmd_lbl.grid(row=1, column=0, sticky="ew", padx=(12, 6), pady=(0, 12))
+
+        self.daily_btn = ctk.CTkButton(
+            daily_card,
+            text="▶ 啟動每日",
+            width=112,
+            height=36,
+            corner_radius=8,
+            font=(theme.FONT_FAMILY, 12, "bold"),
+            fg_color=theme.ACCENT,
+            hover_color=theme.ACCENT_HOVER,
+            text_color="#FFFCF0",
+            command=on_toggle_daily,
+        )
+        self.daily_btn.grid(row=0, column=1, rowspan=2, padx=(6, 12), pady=12)
+
+        # 操作卡片 2：開啟頁面設定
+        gui_card = ctk.CTkFrame(
+            body,
+            fg_color=theme.BG_MAIN,
+            corner_radius=10,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+        )
+        gui_card.grid(row=2, column=0, sticky="ew", padx=2, pady=(0, 14))
+        gui_card.grid_columnconfigure(0, weight=1)
+
+        theme.FlatLabel(
+            gui_card,
+            text="開啟頁面設定",
+            font=(theme.FONT_FAMILY, 15, "bold"),
+            fg_color=theme.BG_MAIN,
+            text_color=theme.TEXT_PRIMARY,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=(12, 6), pady=(12, 2))
+
+        self.gui_cmd_lbl = theme.FlatLabel(
+            gui_card,
+            text="開啟原開源工具主介面以調整細項設定",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.BG_MAIN,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+            justify="left",
+            wraplength=130,
+        )
+        self.gui_cmd_lbl.grid(row=1, column=0, sticky="ew", padx=(12, 6), pady=(0, 12))
+
+        self.gui_btn = ctk.CTkButton(
+            gui_card,
+            text="開啟頁面設定",
+            width=112,
+            height=36,
+            corner_radius=8,
+            font=(theme.FONT_FAMILY, 12, "bold"),
+            fg_color=theme.ACCENT_SOFT,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.ACCENT,
+            border_width=1,
+            border_color=theme.ACCENT,
+            command=on_open_settings_gui,
+        )
+        self.gui_btn.grid(row=0, column=1, rowspan=2, padx=(6, 12), pady=12)
+
+        # 項目資訊摘要卡片
+        theme.FlatLabel(
+            body,
+            text="項目資訊",
+            font=(theme.FONT_FAMILY, 12, "bold"),
+            fg_color=theme.BG_CARD,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+        ).grid(row=3, column=0, sticky="w", padx=4, pady=(2, 8))
+
+        info_card = ctk.CTkFrame(
+            body,
+            fg_color=theme.BG_CARD_ALT,
+            corner_radius=10,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+        )
+        info_card.grid(row=4, column=0, sticky="ew", padx=2, pady=(0, 8))
+        info_card.grid_columnconfigure(0, minsize=78)
+        info_card.grid_columnconfigure(1, weight=1)
+
+        theme.FlatLabel(
+            info_card,
+            text="工具路徑",
+            font=(theme.FONT_FAMILY, 11, "bold"),
+            fg_color=theme.BG_CARD_ALT,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="nw", padx=(10, 6), pady=(10, 6))
+        self.info_path_lbl = theme.FlatLabel(
+            info_card,
+            text="-",
+            font=(theme.MONO_FONT_FAMILY, 11),
+            fg_color=theme.BG_CARD_ALT,
+            text_color=theme.TEXT_PRIMARY,
+            anchor="w",
+            justify="left",
+            wraplength=150,
+        )
+        self.info_path_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(10, 6))
+
+        theme.FlatLabel(
+            info_card,
+            text="保護與紀錄",
+            font=(theme.FONT_FAMILY, 11, "bold"),
+            fg_color=theme.BG_CARD_ALT,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+        ).grid(row=1, column=0, sticky="nw", padx=(10, 6), pady=6)
+        self.info_meta_lbl = theme.FlatLabel(
+            info_card,
+            text="-",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.BG_CARD_ALT,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+            justify="left",
+            wraplength=150,
+        )
+        self.info_meta_lbl.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=6)
+
+        theme.FlatLabel(
+            info_card,
+            text="使用備註",
+            font=(theme.FONT_FAMILY, 11, "bold"),
+            fg_color=theme.BG_CARD_ALT,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+        ).grid(row=2, column=0, sticky="nw", padx=(10, 6), pady=(6, 10))
+        self.info_notes_lbl = theme.FlatLabel(
+            info_card,
+            text="-",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.BG_CARD_ALT,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+            justify="left",
+            wraplength=150,
+        )
+        self.info_notes_lbl.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=(6, 10))
+
+        # 底部輔助工具列（目錄 / 編輯 / 刪除）
+        foot = theme.FlatFrame(self, fg_color=theme.BG_CARD)
+        foot.grid(row=2, column=0, sticky="ew", padx=14, pady=(4, 12))
+        foot.grid_columnconfigure(0, weight=1)
+
+        self.foot_hint_lbl = theme.FlatLabel(
+            foot,
+            text="隨身相對路徑 · 跨機自動記憶",
+            font=(theme.FONT_FAMILY, 10),
+            fg_color=theme.BG_CARD,
+            text_color=theme.TEXT_MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=110,
+        )
+        self.foot_hint_lbl.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        foot_btns = theme.FlatFrame(foot, fg_color=theme.BG_CARD)
+        foot_btns.grid(row=0, column=1, sticky="e")
+
+        self.folder_btn = theme.FlatButton(
+            foot_btns,
+            text="目錄",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.NEUTRAL_BTN,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.TEXT_PRIMARY,
+            padx=10,
+            pady=4,
+            command=on_open_folder,
+        )
+        self.folder_btn.pack(side="left", padx=2)
+
+        self.edit_btn = theme.FlatButton(
+            foot_btns,
+            text="編輯",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.NEUTRAL_BTN,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.TEXT_PRIMARY,
+            padx=10,
+            pady=4,
+            command=on_edit,
+        )
+        self.edit_btn.pack(side="left", padx=2)
+
+        self.delete_btn = theme.FlatButton(
+            foot_btns,
+            text="刪除",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.NEUTRAL_BTN,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.DANGER,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+            padx=10,
+            pady=3,
+            command=on_delete,
+        )
+        self.delete_btn.pack(side="left", padx=(2, 0))
+
+        self.bind("<Configure>", self._on_resize, add=True)
+
+    def _on_resize(self, event: object) -> None:
+        raw_w = getattr(event, "width", 0)
+        if raw_w <= 60:
+            return
+        scaling = self._get_widget_scaling() or 1.0
+        logical_w = int(raw_w / scaling)
+        if abs(logical_w - self._last_center_wrap_w) < 8:
+            return
+        self._last_center_wrap_w = logical_w
+        canvas_w = max(210, logical_w - 42)
+        title_wrap = max(190, logical_w - 30)
+        cmd_wrap = max(110, canvas_w - 154)
+        info_wrap = max(120, canvas_w - 104)
+        foot_wrap = max(80, logical_w - 190)
+
+        self.title_lbl.configure(wraplength=title_wrap)
+        self.daily_cmd_lbl.configure(wraplength=cmd_wrap)
+        self.gui_cmd_lbl.configure(wraplength=cmd_wrap)
+        self.info_path_lbl.configure(wraplength=info_wrap)
+        self.info_meta_lbl.configure(wraplength=info_wrap)
+        self.info_notes_lbl.configure(wraplength=info_wrap)
+        self.foot_hint_lbl.configure(wraplength=foot_wrap)
+
+    @staticmethod
+    def format_meta_text(task: TaskConfig, last_exit_code: Optional[int] = None) -> str:
+        parts: list[str] = []
+        if task.run_as_admin:
+            parts.append("🛡️ 管理員")
+        wd = f"Watchdog {task.timeout_minutes} 分鐘" if task.timeout_minutes > 0 else "Watchdog 不限時"
+        parts.append(wd)
+        if task.last_run_at:
+            code = last_exit_code if last_exit_code is not None else task.last_exit_code
+            code_note = f" (碼 {code})" if code is not None else ""
+            parts.append(f"上次：{task.last_run_at}{code_note}")
+        else:
+            parts.append("尚未執行過")
+        return "  ·  ".join(parts)
+
+    def render_task(self, task: Optional[TaskConfig], status: Optional[TaskStatus] = None) -> None:
+        if task is None:
+            self.game_badge.configure(text=" Nexora ")
+            self.title_lbl.configure(text="尚未選擇遊戲工具")
+            self.status_lbl.configure(text="待機中", text_color=theme.TEXT_SECONDARY)
+            self.dot.configure(text_color="#6B7280")
+            self.daily_cmd_lbl.configure(text="請從左側新增工具，或點擊左下角「設定」下載開源工具。")
+            self.gui_cmd_lbl.configure(text="啟動原工具圖形介面以調整細項參數")
+            self.info_path_lbl.configure(text="-")
+            self.info_meta_lbl.configure(text="-")
+            self.info_notes_lbl.configure(text="-")
+            for btn in (self.daily_btn, self.gui_btn, self.folder_btn, self.edit_btn, self.delete_btn):
+                btn.configure(state="disabled")
+            return
+
+        self.game_badge.configure(text=f" {task.game} ")
+        self.title_lbl.configure(text=task.name)
+        for btn in (self.folder_btn, self.edit_btn, self.delete_btn):
+            btn.configure(state="normal")
+
+        daily_mode = task.resolve_daily_mode()
+        daily_exe = task.resolved_executable_path(
+            base_dir=self.project_root,
+            mode_label=daily_mode.label if daily_mode else None,
+        )
+        daily_args = daily_mode.arguments if daily_mode else task.arguments
+        daily_exe_name = Path(daily_exe).name if daily_exe else "-"
+        self.daily_cmd_lbl.configure(text=f"{daily_exe_name} {daily_args}".strip())
+
+        gui_mode = task.resolve_settings_gui_mode()
+        gui_exe = task.resolved_executable_path(
+            base_dir=self.project_root,
+            mode_label=gui_mode.label if any(m.label == gui_mode.label for m in task.get_modes()) else None,
+        )
+        gui_exe_name = Path(gui_exe).name if gui_exe else daily_exe_name
+        self.gui_cmd_lbl.configure(text=f"啟動 {gui_exe_name} 原工具設定介面")
+
+        self.info_path_lbl.configure(text=task.executable_path or "-")
+        self.info_meta_lbl.configure(text=self.format_meta_text(task))
+        self.info_notes_lbl.configure(text=task.notes.strip() if task.notes.strip() else "無額外備註")
+
+        self.update_status(task, status or TaskStatus.IDLE)
+
+    def update_status(
+        self,
+        task: TaskConfig,
+        status: TaskStatus,
+        last_exit_code: Optional[int] = None,
+    ) -> None:
+        color = theme.STATUS_COLORS.get(status, "#6B7280")
+        self.dot.configure(text_color=color)
+        self.status_lbl.configure(text=status.label, text_color=color)
+        self.info_meta_lbl.configure(text=self.format_meta_text(task, last_exit_code=last_exit_code))
+
+        if status == TaskStatus.RUNNING:
+            self.daily_btn.configure(
+                text="■ 強制停止",
+                fg_color=theme.DANGER,
+                hover_color=theme.DANGER_HOVER,
+                state="normal",
+            )
+            self.gui_btn.configure(state="disabled")
+        elif status == TaskStatus.QUEUED:
+            self.daily_btn.configure(
+                text="✕ 取消排隊",
+                fg_color=theme.WARNING,
+                hover_color=theme.WARNING_HOVER,
+                state="normal",
+            )
+            self.gui_btn.configure(state="disabled")
+        elif status == TaskStatus.STOPPING:
+            self.daily_btn.configure(
+                text="中止中...",
+                fg_color=theme.WARNING,
+                hover_color=theme.WARNING_HOVER,
+                state="disabled",
+            )
+            self.gui_btn.configure(state="disabled")
+        else:
+            self.daily_btn.configure(
+                text="▶ 啟動每日",
+                fg_color=theme.ACCENT,
+                hover_color=theme.ACCENT_HOVER,
+                text_color="#FFFCF0",
+                state="normal",
+            )
+            self.gui_btn.configure(state="normal")
+
+    def apply_theme_colors(self, task: Optional[TaskConfig], status: Optional[TaskStatus]) -> None:
+        self.game_badge.configure(fg_color=theme.ACCENT_SOFT, text_color=theme.ACCENT)
+        self.gui_btn.configure(
+            fg_color=theme.ACCENT_SOFT,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.ACCENT,
+            border_color=theme.ACCENT,
+        )
+        if task is not None and status is not None:
+            self.update_status(task, status)
+        else:
+            self.daily_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER, text_color="#FFFCF0")

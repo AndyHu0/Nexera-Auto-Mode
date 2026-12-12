@@ -1,0 +1,216 @@
+"""測試開源工具目錄、資產排序、.zip/.7z 解壓、保留設定升級、本機收納與快捷模式切換。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import py7zr
+
+from src.catalog import CATALOG_BY_ID, CATALOG_TOOLS
+from src.core.process_runner import build_command
+from src.core.task_manager import TaskManager
+from src.core.tool_installer import (
+    ReleaseAsset,
+    ReleaseInfo,
+    ToolInstaller,
+    extract_archive,
+    filter_and_sort_assets,
+    find_bundled_7z_binary,
+    flatten_single_root_dir,
+)
+from src.models import AppSettings
+from src.storage import ConfigStorage
+
+
+class TestToolCatalogAndInstaller(unittest.TestCase):
+    def test_catalog_contains_all_seven_games_and_asset_ranking(self) -> None:
+        games = {tool.game for tool in CATALOG_TOOLS}
+        for expected in ("原神", "崩壞：星穹鐵道", "明日方舟", "明日方舟：終末地", "絕區零", "鳴潮", "異環 NTE"):
+            self.assertIn(expected, games)
+
+        # 驗證 ok-ww 優先挑選 Global 資產
+        ok_ww = CATALOG_BY_ID["ok_ww"]
+        ranked = filter_and_sort_assets(
+            ok_ww,
+            (
+                ReleaseAsset("ok-ww-win32-China-3.8.18.7z", "https://example/c", 100),
+                ReleaseAsset("ok-ww-win32-Global-3.8.18.7z", "https://example/g", 100),
+            ),
+        )
+        self.assertEqual(ranked[0].name, "ok-ww-win32-Global-3.8.18.7z")
+
+        # 驗證三月七小助手排除 android apk 並優先挑選 full.zip
+        m7 = CATALOG_BY_ID["march7th"]
+        ranked_m7 = filter_and_sort_assets(
+            m7,
+            (
+                ReleaseAsset("March7thAssistant_full_android.apk", "https://example/apk", 10),
+                ReleaseAsset("March7thAssistant_full.7z", "https://example/7z", 10),
+                ReleaseAsset("March7thAssistant_full.zip", "https://example/zip", 10),
+            ),
+        )
+        self.assertEqual([a.name for a in ranked_m7], ["March7thAssistant_full.zip", "March7thAssistant_full.7z"])
+
+        # 驗證絕區零 OneDragon 排除 RuntimeLauncher.zip 並優先挑選 WithRuntime-Full.zip
+        zzz = CATALOG_BY_ID["zzz_onedragon"]
+        ranked_zzz = filter_and_sort_assets(
+            zzz,
+            (
+                ReleaseAsset("ZenlessZoneZero-OneDragon-RuntimeLauncher.zip", "https://example/u", 10),
+                ReleaseAsset("ZenlessZoneZero-OneDragon-v2.0-WithRuntime.zip", "https://example/w", 10),
+                ReleaseAsset("ZenlessZoneZero-OneDragon-v2.0-WithRuntime-Full.zip", "https://example/f", 10),
+            ),
+        )
+        self.assertEqual(ranked_zzz[0].name, "ZenlessZoneZero-OneDragon-v2.0-WithRuntime-Full.zip")
+        self.assertNotIn("ZenlessZoneZero-OneDragon-RuntimeLauncher.zip", [a.name for a in ranked_zzz])
+
+    def test_install_zip_and_upgrade_7z_preserves_user_config_and_task_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "hub"
+            root.mkdir()
+            storage = ConfigStorage(root / "config")
+            mgr = TaskManager(storage, AppSettings(), project_root=root)
+            installer = ToolInstaller(root, mgr)
+            bettergi = CATALOG_BY_ID["bettergi"]
+
+            # 準備 v1.0 .zip（帶一層巢狀目錄 BetterGI/）
+            zip_path = Path(tmp) / "BetterGI_v1.0.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("BetterGI/BetterGI.exe", "v1-binary")
+                zf.writestr("BetterGI/User/config.json", '{"ver": 1}')
+
+            # 準備 v2.0 .7z（驗證 py7zr 解壓與升級保留 User/config.json）
+            src_v2 = Path(tmp) / "src_v2"
+            (src_v2 / "BetterGI").mkdir(parents=True)
+            (src_v2 / "BetterGI" / "BetterGI.exe").write_text("v2-binary", encoding="utf-8")
+            seven_z_path = Path(tmp) / "BetterGI_v2.0.7z"
+            with py7zr.SevenZipFile(seven_z_path, "w") as zf:
+                zf.writeall(src_v2 / "BetterGI", arcname="BetterGI")
+
+            def _fake_download_v1(url, dest_file, on_progress, cancel_event):
+                shutil.copy2(zip_path, dest_file)
+
+            def _fake_download_v2(url, dest_file, on_progress, cancel_event):
+                shutil.copy2(seven_z_path, dest_file)
+
+            # 1) 首次安裝 v1.0 (.zip)
+            rel1 = ReleaseInfo(bettergi.repo, "v1.0", "v1.0", "2026-11-01", bettergi.homepage, False, ())
+            asset1 = ReleaseAsset("BetterGI_v1.0.zip", "https://example/v1.zip", 100)
+            with patch.object(installer, "_download_file", side_effect=_fake_download_v1):
+                meta1, task1 = installer.install_from_release(
+                    bettergi, rel1, asset1, lambda _t, _r: None, threading.Event()
+                )
+
+            self.assertEqual(meta1.version, "v1.0")
+            # 必須儲存為可攜式相對路徑
+            self.assertFalse(Path(task1.executable_path).is_absolute())
+            self.assertEqual(task1.executable_path.replace("\\", "/"), "tools/bettergi/BetterGI.exe")
+
+            # 模擬使用者在 v1.0 修改了設定檔
+            user_cfg = root / "tools" / "bettergi" / "User" / "config.json"
+            user_cfg.write_text('{"my_account": "keep_me"}', encoding="utf-8")
+
+            # 2) 升級至 v2.0 (.7z)
+            rel2 = ReleaseInfo(bettergi.repo, "v2.0", "v2.0", "2026-11-30", bettergi.homepage, False, ())
+            asset2 = ReleaseAsset("BetterGI_v2.0.7z", "https://example/v2.7z", 100)
+            with patch.object(installer, "_download_file", side_effect=_fake_download_v2):
+                meta2, task2 = installer.install_from_release(
+                    bettergi, rel2, asset2, lambda _t, _r: None, threading.Event()
+                )
+
+            self.assertEqual(meta2.version, "v2.0")
+            # 任務 ID 必須保持一致（不破壞現有排程）
+            self.assertEqual(task2.id, task1.id)
+            # 執行檔已更新為 v2，且使用者設定完整保留
+            self.assertEqual((root / "tools" / "bettergi" / "BetterGI.exe").read_text(encoding="utf-8"), "v2-binary")
+            self.assertEqual(user_cfg.read_text(encoding="utf-8"), '{"my_account": "keep_me"}')
+
+    def test_import_local_folder_and_march7th_mode_switching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "hub"
+            root.mkdir()
+            existing = Path(tmp) / "my_march7th"
+            existing.mkdir()
+            (existing / "March7th Assistant.exe").write_text("cli", encoding="utf-8")
+            (existing / "March7th Launcher.exe").write_text("gui", encoding="utf-8")
+            (existing / "userdata").mkdir()
+            (existing / "userdata" / "config.yaml").write_text(
+                "pause_after_success: true\n"
+                "exit_after_failure: false\n"
+                "exit_app_after_success: false\n"
+                "after_finish: None\n",
+                encoding="utf-8",
+            )
+
+            storage = ConfigStorage(root / "config")
+            mgr = TaskManager(storage, AppSettings(), project_root=root)
+            installer = ToolInstaller(root, mgr)
+            m7 = CATALOG_BY_ID["march7th"]
+            self.assertIn("userdata", m7.preserve_paths)
+            self.assertEqual(m7.log_watch_pattern, "userdata/logs/*.log")
+            self.assertIn("StarRail.exe", m7.default_post_kill_processes)
+
+            meta, task = installer.import_local_folder(existing, tool=m7)
+            self.assertEqual(meta.source, "local")
+            self.assertFalse(Path(task.executable_path).is_absolute())
+            self.assertIn("StarRail.exe", task.post_kill_processes)
+            self.assertEqual(task.log_watch_pattern, "userdata/logs/*.log")
+
+            # 驗證安裝／收納後自動套用無損無人值守退出設定
+            m7_cfg = (root / "tools" / "march7th" / "userdata" / "config.yaml").read_text(encoding="utf-8")
+            self.assertIn("after_finish: Exit", m7_cfg)
+            self.assertIn("exit_app_after_success: true", m7_cfg)
+            self.assertIn("pause_after_success: false", m7_cfg)
+            self.assertIn("exit_after_failure: true", m7_cfg)
+
+            # 預設模式應為「完整一條龍 (CLI)」-> March7th Assistant.exe main
+            cmd_cli = build_command(task, base_dir=root)
+            self.assertTrue(cmd_cli[0].endswith("March7th Assistant.exe"))
+            self.assertEqual(cmd_cli[1:], ["main"])
+
+            # 切換為「開啟圖形介面」-> March7th Launcher.exe（無參數）
+            mgr.set_task_mode(task.id, "開啟圖形介面")
+            reloaded = mgr.get_task(task.id)
+            assert reloaded is not None
+            cmd_gui = build_command(reloaded, base_dir=root)
+            self.assertTrue(cmd_gui[0].endswith("March7th Launcher.exe"))
+            self.assertEqual(cmd_gui[1:], [])
+
+    def test_extract_bcj2_7z_archive_with_bundled_7zr(self) -> None:
+        """驗證內建 7zr.exe 能解壓 py7zr 不支援的 BCJ2 濾鏡 .7z（如 BetterGI）。"""
+        import subprocess
+
+        seven_z = find_bundled_7z_binary()
+        self.assertIsNotNone(seven_z, "預期專案內建 vendor/7zr.exe")
+        assert seven_z is not None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "payload"
+            src.mkdir()
+            # 放入模擬二進位檔案並明確以 BCJ2 + LZMA2 壓縮
+            (src / "BetterGI.exe").write_bytes(b"MZ" + bytes(range(256)) * 64)
+            archive = tmp_path / "bcj2_test.7z"
+            res = subprocess.run(
+                [seven_z, "a", "-t7z", "-m0=BCJ2", "-m1=LZMA2", str(archive), str(src)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", errors="replace"))
+
+            dest = tmp_path / "out"
+            extract_archive(archive, dest)
+            flatten_single_root_dir(dest)
+            self.assertTrue((dest / "BetterGI.exe").is_file())
+            self.assertEqual((dest / "BetterGI.exe").stat().st_size, 2 + 256 * 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

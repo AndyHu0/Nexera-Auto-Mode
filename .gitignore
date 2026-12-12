@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+logs/
+*.log
+releases/backup/
+*.spec
+config/*
+!config/.gitkeep

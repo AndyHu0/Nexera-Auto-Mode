@@ -1,0 +1,402 @@
+"""子進程啟動、即時 stdout 擷取與完整進程樹強制中止模組。"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+import psutil
+
+from src.core.log_tailer import LogTailer, decode_bytes
+from src.models import LogLevel, TaskConfig, resolve_portable_path
+from src.utils.win_admin import is_admin, launch_elevated_detached
+
+
+def split_arguments(arguments: str) -> list[str]:
+    """安全切分 Windows 啟動參數，保留路徑中的反斜線。"""
+    if not arguments or not arguments.strip():
+        return []
+    try:
+        tokens = shlex.split(arguments.strip(), posix=False)
+    except ValueError:
+        tokens = arguments.strip().split()
+    cleaned: list[str] = []
+    for token in tokens:
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
+            cleaned.append(token[1:-1])
+        else:
+            cleaned.append(token)
+    return cleaned
+
+
+def build_command(
+    task: TaskConfig,
+    base_dir: Optional[Path] = None,
+    mode_label: Optional[str] = None,
+) -> list[str]:
+    """依據任務類型與快捷模式組合成可執行的命令列清單。"""
+    exe_path = task.resolved_executable_path(base_dir=base_dir, mode_label=mode_label)
+    args = split_arguments(task.resolved_arguments(mode_label=mode_label))
+
+    if task.tool_type == "python":
+        interpreter = resolve_portable_path(task.python_interpreter, base_dir)
+        if not interpreter:
+            if getattr(sys, "frozen", False):
+                interpreter = shutil.which("python") or "python"
+            else:
+                interpreter = sys.executable
+        return [interpreter, "-u", exe_path, *args]
+
+    if task.tool_type == "bat":
+        return ["cmd.exe", "/c", exe_path, *args]
+
+    if task.tool_type == "powershell":
+        return [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            exe_path,
+            *args,
+        ]
+
+    # 預設 exe 或其他可執行檔
+    return [exe_path, *args]
+
+
+def terminate_process_tree(pid: int, timeout: float = 3.0) -> None:
+    """遞迴中止指定 PID 及其所有子進程，避免自動化工具殘留子腳本。"""
+    try:
+        parent = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return
+    except psutil.AccessDenied:
+        _fallback_taskkill(pid)
+        return
+
+    children = []
+    try:
+        children = parent.children(recursive=True)
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        pass
+
+    targets = children + [parent]
+    for proc in targets:
+        try:
+            proc.terminate()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
+    _, alive = psutil.wait_procs(targets, timeout=timeout)
+    for proc in alive:
+        try:
+            proc.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
+    if alive:
+        _, still_alive = psutil.wait_procs(alive, timeout=1.0)
+        if still_alive and os.name == "nt":
+            _fallback_taskkill(pid)
+
+
+def _fallback_taskkill(pid: int) -> None:
+    if os.name != "nt":
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=5,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def cleanup_residual_processes(
+    process_names_csv: str,
+    on_log: Optional[Callable[[str, str, Optional[LogLevel]], None]] = None,
+) -> list[str]:
+    """依逗號分隔之進程名稱主動清理殘留遊戲或輔助進程，避免反作弊衝突。"""
+    targets = {
+        name.strip().lower()
+        for name in (process_names_csv or "").replace(";", ",").split(",")
+        if name.strip()
+    }
+    if not targets:
+        return []
+
+    my_pid = os.getpid()
+    killed: list[str] = []
+    matched_procs: list[psutil.Process] = []
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            pid = proc.info["pid"]
+            pname = (proc.info["name"] or "").strip()
+            if pid == my_pid or not pname:
+                continue
+            if pname.lower() in targets:
+                matched_procs.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    for proc in matched_procs:
+        try:
+            pname = proc.name()
+            proc.terminate()
+            killed.append(f"{pname} (PID:{proc.pid})")
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    if matched_procs:
+        _, alive = psutil.wait_procs(matched_procs, timeout=3.0)
+        for proc in alive:
+            try:
+                proc.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        if on_log and killed:
+            on_log(f"[Watchdog] 已清理殘留進程：{', '.join(killed)}", "system", LogLevel.SYSTEM)
+    return killed
+
+
+class ProcessRunner:
+    """單一任務之執行控制單元，整合 stdout 串流、外部日誌追蹤與 Watchdog 超時保護。"""
+
+    def __init__(
+        self,
+        task: TaskConfig,
+        on_log: Callable[[str, str, Optional[LogLevel]], None],
+        on_finish: Callable[[Optional[int], bool, bool, float], None],
+        base_dir: Optional[Path] = None,
+        mode_label: Optional[str] = None,
+        timeout_seconds_override: Optional[float] = None,
+        skip_post_kill: bool = False,
+    ) -> None:
+        self.task = task
+        self.on_log = on_log
+        self.on_finish = on_finish
+        self.base_dir = base_dir
+        self.mode_label = mode_label
+        self.timeout_seconds_override = timeout_seconds_override
+        self.skip_post_kill = skip_post_kill
+        self._proc: Optional[subprocess.Popen[bytes]] = None
+        self._tailer: Optional[LogTailer] = None
+        self._watchdog_timer: Optional[threading.Timer] = None
+        self._stop_requested = False
+        self._timed_out = False
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+
+    @property
+    def pid(self) -> Optional[int]:
+        with self._lock:
+            return self._proc.pid if self._proc is not None else None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"Runner-{self.task.id}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_requested = True
+        self._cancel_watchdog()
+        pid = self.pid
+        if pid is not None:
+            self.on_log(f"正在強制中止進程樹 (PID: {pid})...", "system", LogLevel.SYSTEM)
+            terminate_process_tree(pid)
+        if self._tailer is not None:
+            self._tailer.stop()
+
+    def _cancel_watchdog(self) -> None:
+        with self._lock:
+            timer = self._watchdog_timer
+            self._watchdog_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _on_watchdog_timeout(self, timeout_label: str) -> None:
+        if self._stop_requested:
+            return
+        self._timed_out = True
+        pid = self.pid
+        self.on_log(
+            f"[Watchdog] 任務已超過設定上限（{timeout_label}），強制中止進程樹以防止排程卡死！",
+            "system",
+            LogLevel.ERROR,
+        )
+        if pid is not None:
+            terminate_process_tree(pid)
+        if self._tailer is not None:
+            self._tailer.stop()
+
+    def _start_watchdog(self) -> None:
+        if self.timeout_seconds_override is not None:
+            timeout_sec = float(self.timeout_seconds_override)
+            label = f"{timeout_sec:.1f} 秒"
+        else:
+            timeout_sec = float(max(0, self.task.timeout_minutes)) * 60.0
+            label = f"{self.task.timeout_minutes} 分鐘"
+        if timeout_sec <= 0:
+            return
+        timer = threading.Timer(timeout_sec, self._on_watchdog_timeout, args=(label,))
+        timer.daemon = True
+        with self._lock:
+            self._watchdog_timer = timer
+        timer.start()
+        self.on_log(f"[Watchdog] 已啟用超時保護：{label}", "system", LogLevel.SYSTEM)
+
+    def _start_log_tailer(self, cwd: str) -> None:
+        if not self.task.log_watch_pattern.strip():
+            return
+        self._tailer = LogTailer(
+            base_dir=cwd,
+            pattern=self.task.log_watch_pattern,
+            on_line=lambda line: self.on_log(line, "file", None),
+        )
+        self._tailer.start()
+        self.on_log(
+            f"已啟用外部日誌追蹤：{self.task.log_watch_pattern}",
+            "system",
+            LogLevel.SYSTEM,
+        )
+
+    def _run(self) -> None:
+        start_t = time.monotonic()
+        exe_path = self.task.resolved_executable_path(base_dir=self.base_dir, mode_label=self.mode_label)
+        if not exe_path:
+            self.on_log("未設定執行檔或腳本路徑，無法啟動。", "system", LogLevel.ERROR)
+            self.on_finish(-1, False, False, 0.0)
+            return
+
+        if not Path(exe_path).exists():
+            self.on_log(f"找不到目標檔案：{exe_path}", "system", LogLevel.ERROR)
+            self.on_finish(-1, False, False, 0.0)
+            return
+
+        cwd = self.task.resolved_working_dir(base_dir=self.base_dir) or str(Path(exe_path).parent)
+        if not Path(cwd).is_dir():
+            self.on_log(f"工作目錄不存在：{cwd}", "system", LogLevel.ERROR)
+            self.on_finish(-1, False, False, 0.0)
+            return
+
+        # 處理需管理員權限但本整合器目前為一般權限的情況
+        if self.task.run_as_admin and os.name == "nt" and not is_admin():
+            self.on_log(
+                "此任務標記為「需管理員權限」，但整合器目前以一般權限執行，嘗試單獨以 UAC 啟動...",
+                "system",
+                LogLevel.WARNING,
+            )
+            cmd = build_command(self.task, base_dir=self.base_dir, mode_label=self.mode_label)
+            target_exe = cmd[0]
+            arg_str = subprocess.list2cmdline(cmd[1:]) if len(cmd) > 1 else ""
+            ok, msg = launch_elevated_detached(target_exe, arg_str, cwd)
+            self.on_log(msg, "system", LogLevel.SYSTEM if ok else LogLevel.ERROR)
+            self.on_finish(0 if ok else -1, False, False, time.monotonic() - start_t)
+            return
+
+        cmd = build_command(self.task, base_dir=self.base_dir, mode_label=self.mode_label)
+        env = os.environ.copy()
+        # 隔離外部獨立 Python 工具的環境變數，避免與本啟動器 .venv 衝突
+        if self.task.tool_type == "python" and self.task.python_interpreter.strip():
+            for var in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "VIRTUAL_ENV", "CONDA_PREFIX"):
+                env.pop(var, None)
+            env["PYTHONNOUSERSITE"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+
+        creationflags = 0
+        if os.name == "nt" and self.task.tool_type in {"python", "bat", "powershell"}:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        self.on_log(f"啟動指令：{subprocess.list2cmdline(cmd)}", "system", LogLevel.SYSTEM)
+        self.on_log(f"工作目錄：{cwd}", "system", LogLevel.SYSTEM)
+
+        try:
+            self._start_log_tailer(cwd)
+            proc = subprocess.Popen(
+                cmd,
+                cwd=cwd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            with self._lock:
+                self._proc = proc
+            self.on_log(f"進程已啟動 (PID: {proc.pid})", "system", LogLevel.SYSTEM)
+            self._start_watchdog()
+
+            assert proc.stdout is not None
+            try:
+                while True:
+                    raw_line = proc.stdout.readline()
+                    if not raw_line:
+                        if proc.poll() is not None:
+                            break
+                        continue
+                    decoded = decode_bytes(raw_line).rstrip("\r\n")
+                    if decoded:
+                        self.on_log(decoded, "stdout", None)
+            finally:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+
+            exit_code = proc.wait()
+        except OSError as exc:
+            self._cancel_watchdog()
+            if getattr(exc, "winerror", None) == 740:
+                self.on_log(
+                    "Windows 拒絕啟動（WinError 740：目標程式需要系統管理員權限）。請點選左側「以管理員重啟」或勾選此任務的「需管理員權限」。",
+                    "system",
+                    LogLevel.ERROR,
+                )
+            else:
+                self.on_log(f"啟動失敗：{exc}", "system", LogLevel.ERROR)
+            if self._tailer is not None:
+                self._tailer.stop()
+            self.on_finish(-1, self._stop_requested, self._timed_out, time.monotonic() - start_t)
+            return
+        except Exception as exc:
+            self._cancel_watchdog()
+            self.on_log(f"執行期間發生未預期錯誤：{exc}", "system", LogLevel.ERROR)
+            if self._tailer is not None:
+                self._tailer.stop()
+            self.on_finish(-1, self._stop_requested, self._timed_out, time.monotonic() - start_t)
+            return
+
+        self._cancel_watchdog()
+        if self._tailer is not None:
+            self._tailer.stop()
+
+        if not self.skip_post_kill and self.task.post_kill_processes.strip():
+            cleanup_residual_processes(self.task.post_kill_processes, on_log=self.on_log)
+
+        elapsed = time.monotonic() - start_t
+        if self._timed_out:
+            self.on_log(f"任務因 Watchdog 超時已被終止（耗時 {elapsed:.1f} 秒）。", "system", LogLevel.ERROR)
+        elif self._stop_requested:
+            self.on_log(f"任務已由使用者強制停止（退出碼：{exit_code}）。", "system", LogLevel.WARNING)
+        elif exit_code == 0:
+            self.on_log(f"任務已正常結束（退出碼：0，耗時 {elapsed:.1f} 秒）。", "system", LogLevel.SUCCESS)
+        else:
+            self.on_log(f"任務異常結束（退出碼：{exit_code}，耗時 {elapsed:.1f} 秒）。", "system", LogLevel.ERROR)
+
+        self.on_finish(exit_code, self._stop_requested, self._timed_out, elapsed)

@@ -1,0 +1,529 @@
+"""任務狀態管理、防衝突串行佇列與日誌緩衝核心。"""
+
+from __future__ import annotations
+
+from collections import deque
+import copy
+from datetime import datetime
+from pathlib import Path
+import queue
+import re
+import threading
+from typing import Optional
+
+from src.core.log_tailer import classify_log_level
+from src.core.notifier import Notifier
+from src.core.process_runner import ProcessRunner
+from src.models import (
+    AppSettings,
+    LaunchMode,
+    LogEntry,
+    LogLevel,
+    TaskConfig,
+    TaskStatus,
+    UIEvent,
+    now_str,
+    to_portable_path,
+)
+from src.storage import ConfigStorage
+
+
+def _safe_filename(text: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\s]+', "_", text.strip())
+    return cleaned.strip("_") or "task"
+
+
+class TaskManager:
+    """協調所有遊戲自動化任務的啟動、佇列排隊、中止與日誌派發。"""
+
+    def __init__(
+        self,
+        storage: ConfigStorage,
+        settings: AppSettings,
+        project_root: Optional[Path] = None,
+    ) -> None:
+        self.storage = storage
+        self.settings = settings
+        self.project_root = (project_root or storage.config_dir.parent).resolve()
+        self.notifier = Notifier(settings)
+        self._lock = threading.RLock()
+        self._tasks: dict[str, TaskConfig] = {}
+        self._task_order: list[str] = []
+        self._statuses: dict[str, TaskStatus] = {}
+        self._logs: dict[str, deque[LogEntry]] = {}
+        self._runners: dict[str, ProcessRunner] = {}
+        self._pending_queue: deque[str] = deque()
+        self._queued_mode_overrides: dict[str, LaunchMode] = {}
+        self._queued_skip_post_kill: set[str] = set()
+        self._cooldown_cancel = threading.Event()
+        self.event_queue: queue.Queue[UIEvent] = queue.Queue()
+
+        for task in self.storage.load_tasks():
+            self._register_task_locked(task)
+
+    def _register_task_locked(self, task: TaskConfig) -> None:
+        self._tasks[task.id] = task
+        if task.id not in self._task_order:
+            self._task_order.append(task.id)
+        self._statuses.setdefault(task.id, TaskStatus.IDLE)
+        self._logs.setdefault(task.id, deque(maxlen=self.settings.max_log_lines))
+
+    def _emit(self, kind: str, **payload: object) -> None:
+        self.event_queue.put(UIEvent(kind=kind, payload=dict(payload)))
+
+    def drain_events(self, max_items: int = 200) -> list[UIEvent]:
+        events: list[UIEvent] = []
+        for _ in range(max_items):
+            try:
+                events.append(self.event_queue.get_nowait())
+            except queue.Empty:
+                break
+        return events
+
+    # ------------------------------------------------------------------
+    # CRUD 操作
+    # ------------------------------------------------------------------
+    def list_tasks(self) -> list[TaskConfig]:
+        with self._lock:
+            return [self._tasks[tid] for tid in self._task_order if tid in self._tasks]
+
+    def get_task(self, task_id: str) -> Optional[TaskConfig]:
+        with self._lock:
+            return self._tasks.get(task_id)
+
+    def get_games(self) -> list[str]:
+        with self._lock:
+            seen: list[str] = []
+            for tid in self._task_order:
+                task = self._tasks.get(tid)
+                if task and task.game not in seen:
+                    seen.append(task.game)
+            return seen
+
+    def _normalize_portable_paths(self, task: TaskConfig) -> None:
+        task.executable_path = to_portable_path(task.executable_path, self.project_root)
+        task.working_dir = to_portable_path(task.working_dir, self.project_root)
+        if task.python_interpreter:
+            task.python_interpreter = to_portable_path(task.python_interpreter, self.project_root)
+
+    def add_task(self, task: TaskConfig) -> TaskConfig:
+        with self._lock:
+            self._normalize_portable_paths(task)
+            self._register_task_locked(task)
+            self._persist_tasks_locked()
+        self._emit("tasks_changed", task_id=task.id)
+        return task
+
+    def update_task(self, task: TaskConfig) -> None:
+        with self._lock:
+            self._normalize_portable_paths(task)
+            if task.id not in self._tasks:
+                self._register_task_locked(task)
+            else:
+                existing = self._tasks[task.id]
+                task.last_run_at = existing.last_run_at
+                task.last_exit_code = existing.last_exit_code
+                task.created_at = existing.created_at
+                if not task.catalog_id and existing.catalog_id:
+                    task.catalog_id = existing.catalog_id
+                if not task.launch_modes and existing.launch_modes:
+                    task.launch_modes = existing.launch_modes
+                if not task.selected_mode and existing.selected_mode:
+                    task.selected_mode = existing.selected_mode
+                self._tasks[task.id] = task
+            self._persist_tasks_locked()
+        self._emit("tasks_changed", task_id=task.id)
+
+    def get_task_by_catalog_id(self, catalog_id: str) -> Optional[TaskConfig]:
+        with self._lock:
+            for tid in self._task_order:
+                t = self._tasks.get(tid)
+                if t and t.catalog_id == catalog_id:
+                    return t
+            return None
+
+    def upsert_catalog_task(self, task: TaskConfig) -> TaskConfig:
+        """依 catalog_id 新增或更新任務卡片，升級時保留原有任務 ID 讓既有排程不失效。"""
+        with self._lock:
+            self._normalize_portable_paths(task)
+            existing = None
+            if task.catalog_id:
+                for tid in self._task_order:
+                    candidate = self._tasks.get(tid)
+                    if candidate and candidate.catalog_id == task.catalog_id:
+                        existing = candidate
+                        break
+
+            if existing is not None:
+                task.id = existing.id
+                task.last_run_at = existing.last_run_at
+                task.last_exit_code = existing.last_exit_code
+                task.created_at = existing.created_at
+                if existing.post_kill_processes.strip():
+                    task.post_kill_processes = existing.post_kill_processes
+                if existing.selected_mode and any(
+                    m.get("label") == existing.selected_mode for m in task.launch_modes
+                ):
+                    task.selected_mode = existing.selected_mode
+                self._tasks[existing.id] = task
+            else:
+                self._register_task_locked(task)
+            self._persist_tasks_locked()
+        self._emit("tasks_changed", task_id=task.id)
+        return task
+
+    def set_task_mode(self, task_id: str, mode_label: str) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return
+            task.selected_mode = mode_label
+            self._persist_tasks_locked()
+
+    def delete_task(self, task_id: str) -> bool:
+        with self._lock:
+            if task_id in self._runners:
+                return False
+            self._remove_from_queue_locked(task_id)
+            self._tasks.pop(task_id, None)
+            if task_id in self._task_order:
+                self._task_order.remove(task_id)
+            self._statuses.pop(task_id, None)
+            self._logs.pop(task_id, None)
+            self._persist_tasks_locked()
+        self._emit("tasks_changed", task_id=task_id)
+        return True
+
+    def _persist_tasks_locked(self) -> None:
+        ordered = [self._tasks[tid] for tid in self._task_order if tid in self._tasks]
+        self.storage.save_tasks(ordered)
+
+    # ------------------------------------------------------------------
+    # 狀態與日誌查詢
+    # ------------------------------------------------------------------
+    def get_status(self, task_id: str) -> TaskStatus:
+        with self._lock:
+            return self._statuses.get(task_id, TaskStatus.IDLE)
+
+    def get_logs(self, task_id: str) -> list[LogEntry]:
+        with self._lock:
+            buf = self._logs.get(task_id)
+            return list(buf) if buf else []
+
+    def clear_logs(self, task_id: str) -> None:
+        with self._lock:
+            buf = self._logs.get(task_id)
+            if buf is not None:
+                buf.clear()
+
+    def has_active_tasks(self) -> bool:
+        with self._lock:
+            return bool(self._runners or self._pending_queue)
+
+    def get_running_count(self) -> int:
+        with self._lock:
+            return len(self._runners)
+
+    def get_queue_snapshot(self) -> list[str]:
+        with self._lock:
+            return list(self._pending_queue)
+
+    def set_serialize_execution(self, enabled: bool) -> None:
+        with self._lock:
+            self.settings.serialize_execution = enabled
+            self.storage.save_settings(self.settings)
+
+    def export_logs(self, task_id: str, output_dir: Path | str) -> Path:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            name = task.name if task else task_id
+            entries = list(self._logs.get(task_id, []))
+
+        out_dir = Path(output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        file_path = out_dir / f"{_safe_filename(name)}_{stamp}.log"
+        lines = [entry.format_line() for entry in entries]
+        file_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        return file_path
+
+    # ------------------------------------------------------------------
+    # 任務執行與佇列控制
+    # ------------------------------------------------------------------
+    def start_task(
+        self,
+        task_id: str,
+        force_parallel: bool = False,
+        mode_override: Optional[LaunchMode] = None,
+        skip_post_kill: bool = False,
+    ) -> tuple[bool, str]:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return False, "找不到指定任務。"
+
+            current = self._statuses.get(task_id, TaskStatus.IDLE)
+            if current in {TaskStatus.RUNNING, TaskStatus.STOPPING}:
+                return False, f"任務「{task.name}」目前正在執行中。"
+            if current == TaskStatus.QUEUED:
+                return False, f"任務「{task.name}」已在排隊佇列中。"
+
+            if self.settings.serialize_execution and not force_parallel and self._runners:
+                self._pending_queue.append(task_id)
+                if mode_override is not None:
+                    self._queued_mode_overrides[task_id] = mode_override
+                else:
+                    self._queued_mode_overrides.pop(task_id, None)
+                if skip_post_kill:
+                    self._queued_skip_post_kill.add(task_id)
+                else:
+                    self._queued_skip_post_kill.discard(task_id)
+                self._set_status_locked(task_id, TaskStatus.QUEUED)
+                self._append_log_locked(
+                    task_id,
+                    "目前有其他任務執行中，已自動加入防衝突排隊佇列。",
+                    source="system",
+                    level=LogLevel.SYSTEM,
+                )
+                self._emit("queue", queue=list(self._pending_queue))
+                return True, f"已將「{task.name}」加入排隊佇列。"
+
+            self._launch_now_locked(task, mode_override=mode_override, skip_post_kill=skip_post_kill)
+            return True, f"已啟動「{task.name}」。"
+
+    def enqueue_tasks(self, task_ids: list[str], reason: str = "排程") -> int:
+        """依序將多個任務排入執行（第一個可直接啟動，其餘依序排隊）。"""
+        enqueued = 0
+        with self._lock:
+            for tid in task_ids:
+                task = self._tasks.get(tid)
+                if task is None:
+                    continue
+                current = self._statuses.get(tid, TaskStatus.IDLE)
+                if current in {TaskStatus.RUNNING, TaskStatus.STOPPING, TaskStatus.QUEUED}:
+                    continue
+
+                if not self._runners and enqueued == 0:
+                    self._append_log_locked(
+                        tid,
+                        f"由「{reason}」觸發啟動。",
+                        source="system",
+                        level=LogLevel.SYSTEM,
+                    )
+                    self._launch_now_locked(task)
+                else:
+                    self._pending_queue.append(tid)
+                    self._set_status_locked(tid, TaskStatus.QUEUED)
+                    self._append_log_locked(
+                        tid,
+                        f"由「{reason}」排入順序佇列，等待前一個任務完成。",
+                        source="system",
+                        level=LogLevel.SYSTEM,
+                    )
+                enqueued += 1
+
+            self._emit("queue", queue=list(self._pending_queue))
+        return enqueued
+
+    def stop_task(self, task_id: str) -> bool:
+        runner: Optional[ProcessRunner] = None
+        with self._lock:
+            if task_id in self._pending_queue:
+                self._remove_from_queue_locked(task_id)
+                self._set_status_locked(task_id, TaskStatus.STOPPED)
+                self._append_log_locked(
+                    task_id,
+                    "已從排隊佇列移除。",
+                    source="system",
+                    level=LogLevel.WARNING,
+                )
+                self._emit("queue", queue=list(self._pending_queue))
+                return True
+
+            runner = self._runners.get(task_id)
+            if runner is None:
+                return False
+            self._set_status_locked(task_id, TaskStatus.STOPPING)
+
+        threading.Thread(target=runner.stop, name=f"Stop-{task_id}", daemon=True).start()
+        return True
+
+    def stop_all(self) -> None:
+        self._cooldown_cancel.set()
+        with self._lock:
+            queued_ids = list(self._pending_queue)
+            self._pending_queue.clear()
+            self._queued_mode_overrides.clear()
+            self._queued_skip_post_kill.clear()
+            for qid in queued_ids:
+                self._set_status_locked(qid, TaskStatus.STOPPED)
+                self._append_log_locked(
+                    qid,
+                    "已因「全部停止」取消排隊。",
+                    source="system",
+                    level=LogLevel.WARNING,
+                )
+            runners = list(self._runners.items())
+            for tid, _ in runners:
+                self._set_status_locked(tid, TaskStatus.STOPPING)
+            self._emit("queue", queue=[])
+
+        for tid, runner in runners:
+            threading.Thread(target=runner.stop, name=f"StopAll-{tid}", daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # 內部狀態機與回呼
+    # ------------------------------------------------------------------
+    def _remove_from_queue_locked(self, task_id: str) -> None:
+        self._queued_mode_overrides.pop(task_id, None)
+        self._queued_skip_post_kill.discard(task_id)
+        if task_id in self._pending_queue:
+            self._pending_queue = deque(tid for tid in self._pending_queue if tid != task_id)
+
+    def _set_status_locked(self, task_id: str, status: TaskStatus) -> None:
+        self._statuses[task_id] = status
+        task = self._tasks.get(task_id)
+        self._emit(
+            "status",
+            task_id=task_id,
+            status=status,
+            last_run_at=task.last_run_at if task else None,
+            last_exit_code=task.last_exit_code if task else None,
+        )
+
+    def _append_log_locked(
+        self,
+        task_id: str,
+        message: str,
+        source: str = "stdout",
+        level: Optional[LogLevel] = None,
+    ) -> None:
+        resolved_level = level if level is not None else classify_log_level(message)
+        entry = LogEntry(
+            timestamp=datetime.now().strftime("%H:%M:%S"),
+            task_id=task_id,
+            level=resolved_level,
+            message=message,
+            source=source,
+        )
+        buf = self._logs.setdefault(task_id, deque(maxlen=self.settings.max_log_lines))
+        buf.append(entry)
+        self._emit("log", entry=entry)
+
+    def _launch_now_locked(
+        self,
+        task: TaskConfig,
+        timeout_seconds_override: Optional[float] = None,
+        mode_override: Optional[LaunchMode] = None,
+        skip_post_kill: bool = False,
+    ) -> None:
+        self._cooldown_cancel.clear()
+        task.last_run_at = now_str()
+        self._persist_tasks_locked()
+        self._set_status_locked(task.id, TaskStatus.RUNNING)
+
+        launch_task = task
+        if mode_override is not None:
+            launch_task = copy.copy(task)
+            launch_task.launch_modes = [mode_override.to_dict()]
+            launch_task.selected_mode = mode_override.label
+            launch_task.arguments = mode_override.arguments
+
+        runner = ProcessRunner(
+            task=launch_task,
+            on_log=lambda msg, src, lvl, tid=task.id: self._on_runner_log(tid, msg, src, lvl),
+            on_finish=lambda code, stopped, timed_out, elapsed, tid=task.id: self._on_runner_finish(
+                tid, code, stopped, timed_out, elapsed
+            ),
+            base_dir=self.project_root,
+            timeout_seconds_override=timeout_seconds_override,
+            skip_post_kill=skip_post_kill,
+        )
+        self._runners[task.id] = runner
+        runner.start()
+
+    def _on_runner_log(
+        self,
+        task_id: str,
+        message: str,
+        source: str,
+        level: Optional[LogLevel],
+    ) -> None:
+        with self._lock:
+            self._append_log_locked(task_id, message, source=source, level=level)
+
+    def _dispatch_next_from_queue_locked(self) -> None:
+        if self._runners or not self._pending_queue:
+            return
+        while self._pending_queue:
+            next_id = self._pending_queue.popleft()
+            mode_override = self._queued_mode_overrides.pop(next_id, None)
+            skip_post_kill = next_id in self._queued_skip_post_kill
+            self._queued_skip_post_kill.discard(next_id)
+            next_task = self._tasks.get(next_id)
+            if next_task is not None:
+                self._emit("queue", queue=list(self._pending_queue))
+                self._launch_now_locked(next_task, mode_override=mode_override, skip_post_kill=skip_post_kill)
+                break
+        else:
+            self._emit("queue", queue=[])
+
+    def _on_runner_finish(
+        self,
+        task_id: str,
+        exit_code: Optional[int],
+        stopped_by_user: bool,
+        timed_out: bool,
+        elapsed_seconds: float,
+    ) -> None:
+        notify_task: Optional[TaskConfig] = None
+        should_cooldown = False
+        cooldown_sec = 0
+        next_preview_id: Optional[str] = None
+
+        with self._lock:
+            self._runners.pop(task_id, None)
+            task = self._tasks.get(task_id)
+            if task is not None:
+                task.last_exit_code = exit_code
+                self._persist_tasks_locked()
+                notify_task = task
+
+            if timed_out:
+                final_status = TaskStatus.TIMEOUT
+            elif stopped_by_user:
+                final_status = TaskStatus.STOPPED
+            elif exit_code == 0:
+                final_status = TaskStatus.SUCCESS
+            else:
+                final_status = TaskStatus.FAILED
+            self._set_status_locked(task_id, final_status)
+
+            # 若沒有執行中的任務且佇列尚有等待項目，依設定進行跨遊戲冷卻後再啟動下一個
+            if not self._runners and self._pending_queue:
+                cooldown_sec = max(0, int(self.settings.cooldown_seconds))
+                if cooldown_sec > 0 and not stopped_by_user:
+                    should_cooldown = True
+                    next_preview_id = self._pending_queue[0]
+                    self._append_log_locked(
+                        next_preview_id,
+                        f"跨遊戲冷卻等待 {cooldown_sec} 秒後自動啟動（避免視窗焦點與反作弊衝突）...",
+                        source="system",
+                        level=LogLevel.SYSTEM,
+                    )
+                else:
+                    self._dispatch_next_from_queue_locked()
+
+        if notify_task is not None:
+            self.notifier.notify_task_result_async(notify_task, final_status, exit_code, elapsed_seconds)
+
+        if should_cooldown:
+            self._cooldown_cancel.clear()
+
+            def _after_cooldown() -> None:
+                if self._cooldown_cancel.wait(cooldown_sec):
+                    return
+                with self._lock:
+                    self._dispatch_next_from_queue_locked()
+
+            threading.Thread(target=_after_cooldown, name="QueueCooldown", daemon=True).start()
