@@ -1,4 +1,4 @@
-﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.1.0-Beta）：
+﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.0.1）：
 
 - 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、Hover 回饋、全部依序執行、新增工具）
 - 中欄（TaskDetailPanel）：選中遊戲精簡控制面板（「啟動每日」與「開啟頁面設定」）

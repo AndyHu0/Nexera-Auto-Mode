@@ -1,4 +1,4 @@
-﻿"""Nexora V1.1.0-Beta 主視窗框架：可收合窄圖示側欄、左下角設定入口、Flexoki 多色系與流暢分頁切換。"""
+﻿"""Nexora V1.0.1 主視窗框架：可收合窄圖示側欄、左下角設定入口、Flexoki 多色系與流暢分頁切換。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from src.utils.win_admin import relaunch_as_admin
 logger = logging.getLogger(__name__)
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.1.0-Beta"
+APP_VERSION = "V1.0.1"
 
 SIDEBAR_EXPANDED_WIDTH = 198
 SIDEBAR_COLLAPSED_WIDTH = 62
@@ -113,8 +113,8 @@ class App(ctk.CTk):
         return None
 
     def _apply_window_icon(self) -> None:
-        ico_path = self._resolve_asset_path("nexora.ico") or self._resolve_asset_path("gaming_hub.ico")
-        png_path = self._resolve_asset_path("nexora.png") or self._resolve_asset_path("gaming_hub.png")
+        ico_path = self._resolve_asset_path("nexora.ico")
+        png_path = self._resolve_asset_path("nexora.png")
 
         if png_path is not None:
             try:
@@ -141,7 +141,7 @@ class App(ctk.CTk):
         self.after(250, _set_ico)
 
     def _load_sidebar_logo(self) -> Optional[ctk.CTkImage]:
-        png_path = self._resolve_asset_path("nexora.png") or self._resolve_asset_path("gaming_hub.png")
+        png_path = self._resolve_asset_path("nexora.png")
         if png_path is None:
             return None
         try:

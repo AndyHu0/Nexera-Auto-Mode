@@ -1,4 +1,4 @@
-# 二遊自動化腳本整合啟動器 (Gacha Script Hub)
+# Nexora — 二遊自動化腳本整合啟動器
 
 極簡輕量的 Windows 桌面管理工具（基於 Python 3.11 + CustomTkinter），專為開源二遊自動化工具（如 **MAA、BetterGI、三月七小助手、OneDragon、ok-ww、BAAS、ALAS** 等）與自訂腳本（`.exe` / `.py` / `.bat` / `.ps1`）設計。
 
@@ -34,12 +34,12 @@
 
 ## 搬移至另一台電腦（免安裝 Python）
 
-已使用 PyInstaller 打包為單一獨立執行檔：[`dist\Gaming_Hub.exe`](dist/Gaming_Hub.exe)（約 14.1 MB，含內建 `7zr.exe` 解壓引擎）。
+已使用 PyInstaller 打包為單一獨立執行檔：[`dist\Nexora_V1.0.1.exe`](dist/Nexora_V1.0.1.exe)（含內建 `7zr.exe` 解壓引擎）。
 
-1. 若想**整包帶走已預裝好的開源工具**，直接複製整個 `dist\` 資料夾（含 `Gaming_Hub.exe`、`Start_Admin.bat`、`config/`、`tools/`）到另一台 Windows 電腦即可雙擊使用；或只複製 `Gaming_Hub.exe` 到新電腦再開「開源工具中心」勾選批次下載。
-2. 直接雙擊 `Start_Admin.bat`（以管理員權限啟動，推薦）或 `Gaming_Hub.exe` 即可使用（不需安裝 Python 或 7-Zip）；程式會自動在 `.exe` 同目錄維護 `config/` 與 `logs/`。
-3. 可於左側「**通知與保護設定**」分頁設定跨遊戲冷卻秒數、Discord Webhook 與 Telegram Bot 通知（附一鍵測試按鈕），並於每張卡片「編輯」調整 Watchdog 超時上限與殘留進程清理清單。
-4. 若您未來修改了原始碼並想重新打包，雙擊 [`build_exe.bat`](build_exe.bat) 即可重新產出 `dist\Gaming_Hub.exe`。
+1. 若想**整包帶走已預裝好的開源工具**，直接複製整個 `dist\` 資料夾（含 `Nexora_V1.0.1.exe`、`config/`、`tools/`）到另一台 Windows 電腦即可雙擊使用；或只複製 `Nexora_V1.0.1.exe` 到新電腦再開「開源工具中心」勾選批次下載。
+2. 直接雙擊 `Nexora_V1.0.1.exe` 即可使用（已內建系統管理員權限請求，不需安裝 Python 或 7-Zip）；程式會自動在 `.exe` 同目錄維護 `config/` 與 `logs/`。
+3. 可於左側「**設定**」分頁設定跨遊戲冷卻秒數、Discord Webhook 與 Telegram Bot 通知（附一鍵測試按鈕），並於每張卡片「編輯」調整 Watchdog 超時上限與殘留進程清理清單。
+4. 若您未來修改了原始碼並想重新打包，雙擊 [`build_exe.bat`](build_exe.bat) 即可重新產出對應版本的 `dist\Nexora_<版本號>.exe` 與 `dist\change_<版本號>.md`。
 
 ## 執行自動化測試
 
