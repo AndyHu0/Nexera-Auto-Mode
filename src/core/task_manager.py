@@ -11,6 +11,7 @@ import re
 import threading
 from typing import Optional
 
+from src.catalog import CATALOG_BY_ID
 from src.core.log_tailer import classify_log_level
 from src.core.notifier import Notifier
 from src.core.process_runner import ProcessRunner
@@ -60,6 +61,33 @@ class TaskManager:
 
         for task in self.storage.load_tasks():
             self._register_task_locked(task)
+        self._migrate_legacy_catalog_tasks_locked()
+
+    def _migrate_legacy_catalog_tasks_locked(self) -> None:
+        """自動升級舊版無 CLI 自動執行參數的內建目錄任務（例如舊版絕區零 OneDragon）。"""
+        changed = False
+        for tid in self._task_order:
+            task = self._tasks.get(tid)
+            if task is None or task.catalog_id != "zzz_onedragon":
+                continue
+            tool = CATALOG_BY_ID.get(task.catalog_id)
+            if tool is None:
+                continue
+            modes = task.get_modes()
+            has_cli_mode = any(m.arguments.strip() for m in modes)
+            if not has_cli_mode and not task.arguments.strip():
+                task.arguments = tool.default_arguments
+                task.launch_modes = [m.to_dict() for m in tool.launch_modes]
+                task.selected_mode = tool.default_mode
+                changed = True
+            if task.log_watch_pattern.strip() == ".log/*.log":
+                task.log_watch_pattern = tool.log_watch_pattern
+                changed = True
+            if not task.post_kill_processes.strip() and tool.default_post_kill_processes:
+                task.post_kill_processes = tool.default_post_kill_processes
+                changed = True
+        if changed:
+            self._persist_tasks_locked()
 
     def _register_task_locked(self, task: TaskConfig) -> None:
         self._tasks[task.id] = task

@@ -1,4 +1,4 @@
-﻿"""Nexora V1.0.1 主視窗框架：可收合窄圖示側欄、左下角設定入口、Flexoki 多色系與流暢分頁切換。"""
+﻿"""Nexora V1.0.2 主視窗框架：可收合窄圖示側欄、左下角設定入口、Flexoki 多色系與流暢分頁切換。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from src.utils.win_admin import relaunch_as_admin
 logger = logging.getLogger(__name__)
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.0.1"
+APP_VERSION = "V1.0.2"
 
 SIDEBAR_EXPANDED_WIDTH = 198
 SIDEBAR_COLLAPSED_WIDTH = 62

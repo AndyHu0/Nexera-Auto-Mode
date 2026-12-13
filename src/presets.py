@@ -83,10 +83,10 @@ TOOL_PRESETS: tuple[ToolPreset, ...] = (
         name="絕區零 OneDragon",
         game="絕區零",
         tool_type="exe",
-        arguments="",
+        arguments="-o -c",
         run_as_admin=True,
-        log_watch_pattern=".log/*.log",
-        notes="選擇 OneDragon-Launcher.exe 或 OneDragon-Installer.exe 所在目錄之啟動檔。",
+        log_watch_pattern=".log/log.txt",
+        notes="選擇 OneDragon-RuntimeLauncher.exe 或 OneDragon-Launcher.exe；參數 -o -c 直接跑一條龍並於完成後自動關閉遊戲與退出。",
     ),
     ToolPreset(
         label="鳴潮 — ok-ww (OK-Wuthering-Waves)",

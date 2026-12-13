@@ -24,7 +24,7 @@ from src.core.tool_installer import (
     find_bundled_7z_binary,
     flatten_single_root_dir,
 )
-from src.models import AppSettings
+from src.models import AppSettings, TaskConfig
 from src.storage import ConfigStorage
 
 
@@ -210,6 +210,47 @@ class TestToolCatalogAndInstaller(unittest.TestCase):
             flatten_single_root_dir(dest)
             self.assertTrue((dest / "BetterGI.exe").is_file())
             self.assertEqual((dest / "BetterGI.exe").stat().st_size, 2 + 256 * 64)
+
+    def test_zzz_onedragon_cli_defaults_and_legacy_task_migration(self) -> None:
+        """驗證絕區零 OneDragon 預設帶 -o -c 自動運行與關閉遊戲，並能自動升級舊版任務設定。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "hub"
+            root.mkdir()
+            storage = ConfigStorage(root / "config")
+            legacy_task = TaskConfig(
+                id="task_legacy_zzz",
+                name="絕區零 OneDragon (一條龍)",
+                game="絕區零",
+                tool_type="exe",
+                executable_path="tools\\zzz_onedragon\\OneDragon-RuntimeLauncher.exe",
+                arguments="",
+                working_dir="tools\\zzz_onedragon",
+                run_as_admin=True,
+                log_watch_pattern=".log/*.log",
+                post_kill_processes="",
+                catalog_id="zzz_onedragon",
+                launch_modes=[{"label": "啟動 OneDragon", "arguments": "", "executable_override": ""}],
+                selected_mode="啟動 OneDragon",
+            )
+            storage.save_tasks([legacy_task])
+
+            mgr = TaskManager(storage, AppSettings(), project_root=root)
+            migrated = mgr.get_task("task_legacy_zzz")
+            assert migrated is not None
+
+            self.assertEqual(migrated.arguments, "-o -c")
+            self.assertEqual(migrated.log_watch_pattern, ".log/log.txt")
+            self.assertIn("ZenlessZoneZero.exe", migrated.post_kill_processes)
+            self.assertIn("OneDragon-RuntimeLauncher.exe", migrated.post_kill_processes)
+
+            daily_mode = migrated.resolve_daily_mode()
+            assert daily_mode is not None
+            self.assertEqual(daily_mode.arguments, "-o -c")
+            self.assertEqual(build_command(migrated, base_dir=root)[1:], ["-o", "-c"])
+
+            gui_mode = migrated.resolve_settings_gui_mode()
+            self.assertEqual(gui_mode.arguments, "")
+            self.assertEqual(build_command(migrated, base_dir=root, mode_label=gui_mode.label)[1:], [])
 
 
 if __name__ == "__main__":
