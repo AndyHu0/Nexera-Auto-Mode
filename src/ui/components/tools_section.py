@@ -45,25 +45,30 @@ class ToolsSection:
             section_idx,
             f"開源工具下載與更新（{len(CATALOG_TOOLS)} 項 · tools\\）",
         )
+        self.card = card
 
-        # 第 0 列：批次工具列
+        # 第 0 列：響應式左右分組批次工具列（避免窄視窗擠壓裁切）
         bar = theme.FlatFrame(card, fg_color=theme.BG_CARD)
         bar.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 8))
+        bar.grid_columnconfigure(0, weight=1)
+
+        left_group = theme.FlatFrame(bar, fg_color=theme.BG_CARD)
+        left_group.grid(row=0, column=0, sticky="w")
 
         theme.FlatButton(
-            bar,
+            left_group,
             text="全選 / 取消",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
-            padx=10,
+            padx=9,
             pady=4,
             command=self._toggle_select_all,
         ).pack(side="left", padx=(0, 6))
 
         self.batch_install_btn = theme.FlatButton(
-            bar,
+            left_group,
             text="⬇ 批次安裝",
             font=(theme.FONT_FAMILY, 11, "bold"),
             fg_color=theme.ACCENT,
@@ -75,32 +80,8 @@ class ToolsSection:
         )
         self.batch_install_btn.pack(side="left", padx=(0, 6))
 
-        theme.FlatButton(
-            bar,
-            text="📂 tools/",
-            font=(theme.FONT_FAMILY, 11),
-            fg_color=theme.NEUTRAL_BTN,
-            hover_color=theme.NEUTRAL_BTN_HOVER,
-            text_color=theme.TEXT_PRIMARY,
-            padx=10,
-            pady=4,
-            command=lambda: open_in_explorer(str(self._installer.tools_dir)),
-        ).pack(side="left", padx=(0, 6))
-
-        theme.FlatButton(
-            bar,
-            text="📦 收納本機",
-            font=(theme.FONT_FAMILY, 11),
-            fg_color=theme.NEUTRAL_BTN,
-            hover_color=theme.NEUTRAL_BTN_HOVER,
-            text_color=theme.TEXT_PRIMARY,
-            padx=10,
-            pady=4,
-            command=self._import_custom_folder,
-        ).pack(side="left", padx=(0, 6))
-
         self.check_updates_btn = theme.FlatButton(
-            bar,
+            left_group,
             text="🔄 檢查更新",
             font=(theme.FONT_FAMILY, 11, "bold"),
             fg_color=theme.ACCENT_SOFT,
@@ -108,11 +89,38 @@ class ToolsSection:
             text_color=theme.ACCENT,
             border_width=1,
             border_color=theme.ACCENT,
-            padx=10,
+            padx=9,
             pady=3,
             command=self._check_all_updates,
         )
         self.check_updates_btn.pack(side="left")
+
+        right_group = theme.FlatFrame(bar, fg_color=theme.BG_CARD)
+        right_group.grid(row=0, column=1, sticky="e")
+
+        theme.FlatButton(
+            right_group,
+            text="📦 收納本機",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.NEUTRAL_BTN,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.TEXT_PRIMARY,
+            padx=9,
+            pady=4,
+            command=self._import_custom_folder,
+        ).pack(side="left", padx=(0, 6))
+
+        theme.FlatButton(
+            right_group,
+            text="📂 tools/",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.NEUTRAL_BTN,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.TEXT_PRIMARY,
+            padx=9,
+            pady=4,
+            command=lambda: open_in_explorer(str(self._installer.tools_dir)),
+        ).pack(side="left")
 
         add_divider(card, 1)
 

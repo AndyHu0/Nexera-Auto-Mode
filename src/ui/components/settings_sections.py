@@ -21,14 +21,15 @@ def add_divider(parent: ctk.CTkBaseClass, row: int) -> None:
 
 def create_section_card(parent: ctk.CTkBaseClass, section_idx: int, title: str) -> ctk.CTkFrame:
     base_row = section_idx * 2
-    theme.FlatLabel(
+    title_lbl = theme.FlatLabel(
         parent,
         text=title,
         font=(theme.FONT_FAMILY, 13, "bold"),
         fg_color=theme.BG_MAIN,
         text_color=theme.TEXT_SECONDARY,
         anchor="w",
-    ).grid(row=base_row, column=0, sticky="w", padx=10, pady=(10 if section_idx else 6, 4))
+    )
+    title_lbl.grid(row=base_row, column=0, sticky="w", padx=10, pady=(10 if section_idx else 6, 4))
 
     card = ctk.CTkFrame(
         parent,
@@ -40,6 +41,7 @@ def create_section_card(parent: ctk.CTkBaseClass, section_idx: int, title: str) 
     )
     card.grid(row=base_row + 1, column=0, sticky="ew", padx=6, pady=(0, 6))
     card.grid_columnconfigure(0, weight=1)
+    card._section_title_lbl = title_lbl  # type: ignore[attr-defined]
     return card
 
 
@@ -101,6 +103,7 @@ class AppearanceSection:
         self._swatch_buttons: dict[str, theme.FlatButton] = {}
 
         card = create_section_card(parent, section_idx, "外觀與配色")
+        self.card = card
         self.dark_var = ctk.BooleanVar(value=settings.appearance_mode.lower() != "light")
 
         def _build_dark_switch(box: theme.FlatFrame) -> ctk.CTkSwitch:
@@ -212,6 +215,7 @@ class ProtectionSection:
         on_restart_admin: Callable[[], None],
     ) -> None:
         card = create_section_card(parent, section_idx, "權限與執行保護")
+        self.card = card
 
         if is_admin():
             add_list_row(
@@ -334,6 +338,7 @@ class NotificationSection:
         self._tg_token_visible = False
 
         card = create_section_card(parent, section_idx, "完成通知整合")
+        self.card = card
 
         self.discord_var = ctk.StringVar(value=settings.discord_webhook_url)
         dc_line = theme.FlatFrame(card, fg_color=theme.BG_CARD)

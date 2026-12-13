@@ -1,8 +1,8 @@
-﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.0.2）：
+﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.1.0）：
 
-- 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、Hover 回饋、全部依序執行、新增工具）
-- 中欄（TaskDetailPanel）：選中遊戲精簡控制面板（「啟動每日」與「開啟頁面設定」）
-- 右欄（LogPanel）：常駐即時日誌流（5000 行上限、批次插入、層級/關鍵字搜尋、複製與匯出）
+- 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、即時篩選、上下排序、Hover 回饋與佇列提示）
+- 中欄（TaskDetailPanel）：選中遊戲控制面板（快捷啟動模式切換、啟動每日、即時耗時與開啟頁面設定）
+- 右欄（LogPanel）：加寬常駐即時日誌流（5000 行上限、批次插入、層級/關鍵字搜尋、複製與匯出）
 """
 
 from __future__ import annotations
@@ -50,9 +50,9 @@ class WorkbenchView(ctk.CTkFrame):
 
         self.selected_task_id: Optional[str] = None
 
-        self.grid_columnconfigure(0, weight=0, minsize=204)
-        self.grid_columnconfigure(1, weight=3, minsize=326)
-        self.grid_columnconfigure(2, weight=2, minsize=246)
+        self.grid_columnconfigure(0, weight=0, minsize=232)
+        self.grid_columnconfigure(1, weight=2, minsize=300)
+        self.grid_columnconfigure(2, weight=3, minsize=340)
         self.grid_rowconfigure(0, weight=1)
 
         self.list_panel = GameListPanel(
@@ -63,6 +63,7 @@ class WorkbenchView(ctk.CTkFrame):
             on_detect_games=self._auto_detect_local_games,
             on_run_all=self._run_all_tasks,
             on_stop_all=self._stop_all,
+            on_move=self._move_selected_task,
         )
         self.list_panel.grid(row=0, column=0, sticky="nsew", padx=(8, 4), pady=12)
 
@@ -74,6 +75,7 @@ class WorkbenchView(ctk.CTkFrame):
             on_open_folder=self._open_selected_folder,
             on_edit=self._edit_selected,
             on_delete=self._delete_selected,
+            on_select_mode=self._on_select_mode,
         )
         self.detail_panel.grid(row=0, column=1, sticky="nsew", padx=4, pady=12)
 
@@ -138,6 +140,7 @@ class WorkbenchView(ctk.CTkFrame):
         ):
             self.log_panel.reload()
         self._update_global_buttons()
+        self.tick_runtime_ui()
 
     def select_task(self, task_id: str) -> None:
         if self.selected_task_id == task_id and self.list_panel.rows:
@@ -146,6 +149,31 @@ class WorkbenchView(ctk.CTkFrame):
         self.list_panel.set_selected(task_id)
         self._render_selected_detail()
         self.log_panel.reload()
+        self.tick_runtime_ui()
+
+    def _move_selected_task(self, delta: int) -> None:
+        if not self.selected_task_id:
+            return
+        if self.task_manager.move_task(self.selected_task_id, delta):
+            self.refresh()
+            self.on_tasks_mutated()
+
+    def _on_select_mode(self, mode_label: str) -> None:
+        if not self.selected_task_id:
+            return
+        self.task_manager.set_task_mode(self.selected_task_id, mode_label)
+        self._render_selected_detail()
+
+    def tick_runtime_ui(self) -> None:
+        snap = self.task_manager.get_runtime_snapshot()
+        running_elapsed = snap["running_elapsed"]
+        queue_ids = snap["queue_ids"]
+        cooldown_rem = float(snap["cooldown_remaining"])
+        self.list_panel.update_queue_banner(len(queue_ids), cooldown_rem)
+        if self.selected_task_id:
+            task = self.task_manager.get_task(self.selected_task_id)
+            status = self.task_manager.get_status(self.selected_task_id)
+            self.detail_panel.update_runtime(task, status, running_elapsed.get(self.selected_task_id))
 
     def _render_selected_detail(self) -> None:
         task = self.task_manager.get_task(self.selected_task_id) if self.selected_task_id else None
@@ -171,10 +199,15 @@ class WorkbenchView(ctk.CTkFrame):
         if status in {TaskStatus.RUNNING, TaskStatus.QUEUED, TaskStatus.STOPPING}:
             self.task_manager.stop_task(self.selected_task_id)
         else:
-            daily_mode = task.resolve_daily_mode()
-            if daily_mode is not None:
-                self.task_manager.set_task_mode(task.id, daily_mode.label)
-            ok, msg = self.task_manager.start_task(task.id, mode_override=daily_mode)
+            modes = task.get_modes()
+            target_mode = task.active_mode() if modes else None
+            has_cli = any(m.arguments.strip() for m in modes)
+            is_gui_only = bool(target_mode is not None and not target_mode.arguments.strip() and has_cli)
+            ok, msg = self.task_manager.start_task(
+                task.id,
+                mode_override=target_mode,
+                skip_post_kill=is_gui_only,
+            )
             if not ok:
                 messagebox.showinfo("提示", msg, parent=self.winfo_toplevel())
         self._update_global_buttons()
@@ -326,6 +359,7 @@ class WorkbenchView(ctk.CTkFrame):
             if task is not None:
                 self.detail_panel.update_status(task, status, last_exit_code=last_exit_code)
         self._update_global_buttons()
+        self.tick_runtime_ui()
 
     def append_log_entries(self, entries: list[LogEntry]) -> None:
         self.log_panel.append_entries(entries)

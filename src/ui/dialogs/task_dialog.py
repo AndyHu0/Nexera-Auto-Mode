@@ -7,7 +7,7 @@ from tkinter import filedialog, messagebox
 from typing import Callable, Optional
 import customtkinter as ctk
 
-from src.models import TOOL_TYPES, TaskConfig
+from src.models import TOOL_TYPES, TaskConfig, now_str
 from src.presets import TOOL_PRESETS
 from src.ui import theme
 
@@ -30,11 +30,12 @@ class TaskDialog(ctk.CTkToplevel):
         self.existing_games = existing_games or []
 
         self.title("編輯自動化工具" if existing_task else "新增遊戲自動化工具")
-        self.geometry("640x700")
-        self.minsize(580, 620)
+        theme.setup_dialog_window(self, parent, default_w=640, default_h=680, min_w=560, min_h=500)
         self.transient(parent)
         self.grab_set()
         self.configure(fg_color=theme.BG_MAIN)
+        self._applied_preset: bool = False
+        self._initial_resolved_args: str = ""
 
         self._build_ui()
         if existing_task:
@@ -285,7 +286,8 @@ class TaskDialog(ctk.CTkToplevel):
         self.game_combo.set(task.game)
         self.type_var.set(_TOOL_KEY_TO_LABEL.get(task.tool_type, _TOOL_KEY_TO_LABEL["exe"]))
         self.exe_entry.insert(0, task.executable_path)
-        self.args_entry.insert(0, task.arguments)
+        self._initial_resolved_args = task.resolved_arguments()
+        self.args_entry.insert(0, self._initial_resolved_args)
         self.cwd_entry.insert(0, task.working_dir)
         self.py_entry.insert(0, task.python_interpreter)
         self.log_pattern_entry.insert(0, task.log_watch_pattern)
@@ -300,6 +302,7 @@ class TaskDialog(ctk.CTkToplevel):
         preset = next((p for p in TOOL_PRESETS if p.label == label), None)
         if preset is None:
             return
+        self._applied_preset = True
         self.name_entry.delete(0, "end")
         if preset.name:
             self.name_entry.insert(0, preset.name)
@@ -395,13 +398,30 @@ class TaskDialog(ctk.CTkToplevel):
             return
 
         tool_type = _TOOL_LABEL_TO_KEY.get(self.type_var.get(), "exe")
+        edited_args = self.args_entry.get().strip()
+        existing = self.existing_task
+        preserve_catalog = existing is not None and not self._applied_preset
+        catalog_id = existing.catalog_id if preserve_catalog else None
+        launch_modes = [dict(m) for m in existing.launch_modes] if preserve_catalog else []
+        selected_mode = existing.selected_mode if preserve_catalog else ""
+
+        if launch_modes and edited_args != self._initial_resolved_args:
+            matched = False
+            for mode in launch_modes:
+                if mode.get("label") == selected_mode:
+                    mode["arguments"] = edited_args
+                    matched = True
+                    break
+            if not matched:
+                launch_modes[0]["arguments"] = edited_args
+
         task = TaskConfig(
-            id=self.existing_task.id if self.existing_task else TaskConfig().id,
+            id=existing.id if existing else TaskConfig().id,
             name=name,
             game=game,
             tool_type=tool_type,
             executable_path=exe_path,
-            arguments=self.args_entry.get().strip(),
+            arguments=edited_args,
             working_dir=self.cwd_entry.get().strip(),
             python_interpreter=self.py_entry.get().strip() if tool_type == "python" else "",
             run_as_admin=bool(self.admin_var.get()),
@@ -409,6 +429,12 @@ class TaskDialog(ctk.CTkToplevel):
             timeout_minutes=timeout_min,
             post_kill_processes=self.post_kill_entry.get().strip(),
             notes=self.notes_box.get("1.0", "end").strip(),
+            catalog_id=catalog_id,
+            launch_modes=launch_modes,
+            selected_mode=selected_mode,
+            last_run_at=existing.last_run_at if existing else None,
+            last_exit_code=existing.last_exit_code if existing else None,
+            created_at=existing.created_at if existing else now_str(),
         )
         self.on_save(task)
         self.destroy()

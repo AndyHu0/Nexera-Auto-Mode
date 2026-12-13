@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+import sys
 import tkinter
 from typing import Any, Optional, Tuple, Union
 import unicodedata
@@ -450,8 +452,23 @@ def attach_tooltip(widget: Any, text: Union[str, Any], delay_ms: int = 380) -> N
             highlightbackground=border,
         )
         lbl.pack()
-        x = widget.winfo_rootx() + widget.winfo_width() + 8
-        y = widget.winfo_rooty() + max(0, (widget.winfo_height() - 24) // 2)
+        tip.update_idletasks()
+        tw = max(tip.winfo_reqwidth(), 40)
+        th = max(tip.winfo_reqheight(), 24)
+        sw = widget.winfo_screenwidth()
+        sh = widget.winfo_screenheight()
+        wx = widget.winfo_rootx()
+        wy = widget.winfo_rooty()
+        ww = widget.winfo_width()
+        wh = widget.winfo_height()
+
+        x = wx + ww + 8
+        y = wy + max(0, (wh - th) // 2)
+        if sw > 200 and x + tw > sw - 12:
+            x = max(8, min(wx, sw - tw - 12))
+            y = wy + wh + 6
+        if sh > 200 and y + th > sh - 12:
+            y = max(8, wy - th - 6)
         tip.wm_geometry(f"+{x}+{y}")
         state["tip"] = tip
 
@@ -463,6 +480,48 @@ def attach_tooltip(widget: Any, text: Union[str, Any], delay_ms: int = 380) -> N
     widget.bind("<Leave>", _hide, add=True)
     widget.bind("<ButtonPress>", _hide, add=True)
     widget.bind("<Destroy>", _hide, add=True)
+
+
+def setup_dialog_window(
+    dialog: Any,
+    parent: Any,
+    default_w: int,
+    default_h: int,
+    min_w: int = 560,
+    min_h: int = 500,
+) -> None:
+    """依螢幕解析度與高 DPI 縮放自適應設定對話框尺寸，並套用 Nexora 視窗圖示。"""
+    sw = dialog.winfo_screenwidth()
+    sh = dialog.winfo_screenheight()
+    w = min(default_w, max(min_w, sw - 80)) if sw > 200 else default_w
+    h = min(default_h, max(min_h, sh - 96)) if sh > 200 else default_h
+    dialog.geometry(f"{w}x{h}")
+    dialog.minsize(min_w, min_h)
+
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "assets" / "nexora.ico")
+    parent_root = getattr(parent, "project_root", None)
+    if isinstance(parent_root, Path):
+        candidates.append(parent_root / "assets" / "nexora.ico")
+    candidates.append(Path(__file__).resolve().parents[2] / "assets" / "nexora.ico")
+    ico_path = next((p for p in candidates if p.is_file()), None)
+    if ico_path is None:
+        return
+
+    ico_str = str(ico_path)
+
+    def _apply_ico() -> None:
+        if not dialog.winfo_exists():
+            return
+        try:
+            dialog.iconbitmap(ico_str)
+        except Exception:
+            pass
+
+    _apply_ico()
+    dialog.after(200, _apply_ico)
 
 
 ColorType = Union[str, Tuple[str, str]]

@@ -1,10 +1,8 @@
-"""獨立系統設定頁面（垂直條列式排版）：
+"""獨立系統設定頁面（頂部三段子分頁 + 統一自動存檔）：
 
-組合四大獨立區塊元件：
-1. AppearanceSection：外觀與配色（深色模式、Flexoki 8 色系即時切換）
-2. ProtectionSection：權限與執行保護（管理員權限、防衝突依序執行、跨遊戲冷卻、本機識別）
-3. ToolsSection：開源工具下載與更新（批次安裝／檢查更新／收納本機／代理設定）
-4. NotificationSection：完成通知整合（Discord Webhook、Telegram Bot 推播與觸發條件）
+1. 一般與外觀：AppearanceSection（深色模式、Flexoki 8 色系）+ ProtectionSection（權限、依序執行、冷卻）
+2. 開源工具中心：ToolsSection（8 大開源項目批次安裝／更新／收納本機／代理設定）
+3. 通知推播：NotificationSection（Discord Webhook、Telegram Bot 推播與觸發條件）
 """
 
 from __future__ import annotations
@@ -52,11 +50,18 @@ class SettingsView(ctk.CTkFrame):
         self._subtitle_labels: list[theme.FlatLabel] = []
         self._applied_wraps: tuple[int, int, int] = (480, 380, 280)
         self._header_status_after_id: Optional[str] = None
+        self._auto_save_after_id: Optional[str] = None
+        self._initializing: bool = True
+        self.active_section: str = "general"
         self.tools_section: Optional[ToolsSection] = None
 
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(1, weight=0)
+        self.grid_rowconfigure(2, weight=1)
         self._build_ui()
+        self._initializing = False
+        self._bind_auto_save()
+        self.bind("<Destroy>", self._on_destroy, add=True)
 
     def _build_ui(self) -> None:
         header = theme.FlatFrame(self, fg_color=theme.BG_MAIN)
@@ -74,7 +79,7 @@ class SettingsView(ctk.CTkFrame):
 
         self.header_sub_lbl = theme.FlatLabel(
             header,
-            text="外觀配色、權限與執行保護、開源工具下載及通知整合皆以條列集中管理",
+            text="分區管理外觀配色、開源工具中心與通知推播；修改後自動儲存",
             font=(theme.FONT_FAMILY, 12),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_SECONDARY,
@@ -107,8 +112,25 @@ class SettingsView(ctk.CTkFrame):
         )
         self.save_btn.grid(row=0, column=2, rowspan=2, sticky="e")
 
+        # 子分頁切換列（一般與外觀 / 開源工具中心 / 通知推播）
+        nav_wrap = theme.FlatFrame(self, fg_color=theme.BG_MAIN)
+        nav_wrap.grid(row=1, column=0, sticky="ew", padx=22, pady=(0, 8))
+        nav_wrap.grid_columnconfigure(0, weight=1)
+
+        self.section_var = ctk.StringVar(value="一般與外觀")
+        section_values = ["一般與外觀", "開源工具中心", "通知推播"] if self.installer is not None else ["一般與外觀", "通知推播"]
+        self.section_seg = ctk.CTkSegmentedButton(
+            nav_wrap,
+            values=section_values,
+            variable=self.section_var,
+            height=32,
+            font=(theme.FONT_FAMILY, 12, "bold"),
+            command=self._on_section_seg_changed,
+        )
+        self.section_seg.grid(row=0, column=0, sticky="w")
+
         self.scroll = ctk.CTkScrollableFrame(self, fg_color=theme.BG_MAIN, corner_radius=0)
-        self.scroll.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 12))
+        self.scroll.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 12))
         self.scroll.grid_columnconfigure(0, weight=1)
         scroll = self.scroll
 
@@ -162,6 +184,116 @@ class SettingsView(ctk.CTkFrame):
         self.status_label.grid(row=8, column=0, sticky="ew", padx=10, pady=(2, 10))
 
         theme.bind_scroll_resize(scroll, self._on_scroll_resize)
+        self.show_section("general")
+
+    # ------------------------------------------------------------------
+    # 子分頁切換與自動防抖存檔
+    # ------------------------------------------------------------------
+    def _on_section_seg_changed(self, label: str) -> None:
+        self.show_section(label)
+
+    @staticmethod
+    def _set_section_visible(section: Optional[object], visible: bool) -> None:
+        if section is None:
+            return
+        card = getattr(section, "card", None)
+        if card is None:
+            return
+        title_lbl = getattr(card, "_section_title_lbl", None)
+        if visible:
+            if title_lbl is not None:
+                title_lbl.grid()
+            card.grid()
+        else:
+            if title_lbl is not None:
+                title_lbl.grid_remove()
+            card.grid_remove()
+
+    def show_section(self, section_key: str) -> None:
+        mapping = {
+            "general": ("general", "一般與外觀"),
+            "一般與外觀": ("general", "一般與外觀"),
+            "tools": ("tools", "開源工具中心"),
+            "hub": ("tools", "開源工具中心"),
+            "開源工具中心": ("tools", "開源工具中心"),
+            "notifications": ("notifications", "通知推播"),
+            "通知推播": ("notifications", "通知推播"),
+        }
+        key, label = mapping.get(section_key, ("general", "一般與外觀"))
+        if key == "tools" and self.tools_section is None:
+            key, label = "general", "一般與外觀"
+
+        self.active_section = key
+        if self.section_var.get() != label:
+            self.section_var.set(label)
+
+        self._set_section_visible(self.appearance_section, key == "general")
+        self._set_section_visible(self.protection_section, key == "general")
+        self._set_section_visible(self.tools_section, key == "tools")
+        self._set_section_visible(self.notification_section, key == "notifications")
+
+        canvas = theme.get_scroll_canvas(self.scroll)
+        if canvas is not None:
+            try:
+                canvas.yview_moveto(0.0)
+            except Exception:
+                pass
+
+    def _bind_auto_save(self) -> None:
+        watched_vars: list[object] = [
+            self.protection_section.cooldown_var,
+            self.notification_section.discord_var,
+            self.notification_section.tg_token_var,
+            self.notification_section.tg_chat_var,
+            self.notification_section.notify_success_var,
+            self.notification_section.notify_failure_var,
+        ]
+        if self.tools_section is not None:
+            watched_vars.append(self.tools_section.proxy_var)
+        for var in watched_vars:
+            var.trace_add("write", self._on_setting_field_edited)  # type: ignore[attr-defined]
+
+    def _on_setting_field_edited(self, *_args: object) -> None:
+        if self._initializing or not self.winfo_exists():
+            return
+        if self._auto_save_after_id is not None:
+            try:
+                self.after_cancel(self._auto_save_after_id)
+            except Exception:
+                pass
+        self._auto_save_after_id = self.after(600, self._flush_auto_save)
+
+    def _flush_auto_save(self) -> None:
+        self._auto_save_after_id = None
+        if not self.winfo_exists():
+            return
+        raw_cd = self.protection_section.cooldown_var.get().strip()
+        try:
+            cooldown = int(raw_cd)
+            if 0 <= cooldown <= 120:
+                self.settings.cooldown_seconds = cooldown
+        except ValueError:
+            pass
+
+        if self.tools_section is not None:
+            self.settings.github_proxy = self.tools_section.get_proxy()
+        self.settings.discord_webhook_url = self.notification_section.discord_var.get().strip()
+        self.settings.telegram_bot_token = self.notification_section.tg_token_var.get().strip()
+        self.settings.telegram_chat_id = self.notification_section.tg_chat_var.get().strip()
+        self.settings.notify_on_success = bool(self.notification_section.notify_success_var.get())
+        self.settings.notify_on_failure = bool(self.notification_section.notify_failure_var.get())
+        self.storage.save_settings(self.settings)
+        self._show_status_feedback("✅ 已自動儲存", theme.SUCCESS, auto_clear_ms=2500)
+
+    def _on_destroy(self, _event: object = None) -> None:
+        for aid in (self._auto_save_after_id, self._header_status_after_id):
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+        self._auto_save_after_id = None
+        self._header_status_after_id = None
 
     # ------------------------------------------------------------------
     # 相容屬性（保留與既有介面與測試的相容性）
@@ -211,6 +343,7 @@ class SettingsView(ctk.CTkFrame):
     def apply_theme_colors(self) -> None:
         """免重建即時更新設定頁與所有開源工具列的 Flexoki 強調色系。"""
         self.save_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER)
+        self.section_seg.configure(selected_color=theme.ACCENT, selected_hover_color=theme.ACCENT_HOVER)
         self.appearance_section.apply_theme_colors()
         self.protection_section.apply_theme_colors()
         if self.tools_section is not None:

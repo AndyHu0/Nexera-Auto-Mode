@@ -30,6 +30,7 @@ class GameListRow(ctk.CTkFrame):
         )
         self.task = task
         self.on_select = on_select
+        self._status = status
         self._selected = selected
         self._hovered = False
 
@@ -48,7 +49,7 @@ class GameListRow(ctk.CTkFrame):
 
         self.game_lbl = theme.FlatLabel(
             self,
-            text=theme.truncate_display_width(task.game, 16),
+            text=theme.truncate_display_width(task.game, 20),
             font=(theme.FONT_FAMILY, 12, "bold"),
             fg_color=row_bg,
             text_color=theme.TEXT_PRIMARY,
@@ -57,7 +58,7 @@ class GameListRow(ctk.CTkFrame):
         )
         self.game_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=(6, 0))
 
-        short_name = theme.truncate_display_width(task.name, 12)
+        short_name = theme.truncate_display_width(task.name, 18)
         self.sub_lbl = theme.FlatLabel(
             self,
             text=f"{short_name} · {status.label}",
@@ -74,6 +75,12 @@ class GameListRow(ctk.CTkFrame):
             widget.bind("<Button-1>", self._handle_click)
             widget.bind("<Enter>", self._on_enter)
             widget.bind("<Leave>", self._on_leave)
+        for widget in (self, self.game_lbl, self.sub_lbl):
+            theme.attach_tooltip(
+                widget,
+                lambda: f"[{self.task.game}] {self.task.name} · {self._status.label}",
+                delay_ms=450,
+            )
 
     def _handle_click(self, _event: object) -> None:
         self.on_select(self.task.id)
@@ -112,13 +119,14 @@ class GameListRow(ctk.CTkFrame):
 
     def update_task(self, task: TaskConfig, status: TaskStatus) -> None:
         self.task = task
-        self.game_lbl.configure(text=theme.truncate_display_width(task.game, 16))
+        self.game_lbl.configure(text=theme.truncate_display_width(task.game, 20))
         self.update_status(status)
 
     def update_status(self, status: TaskStatus) -> None:
+        self._status = status
         color = theme.STATUS_COLORS.get(status, "#6B7280")
         self.dot.configure(text_color=color)
-        short_name = theme.truncate_display_width(self.task.name, 12)
+        short_name = theme.truncate_display_width(self.task.name, 18)
         self.sub_lbl.configure(text=f"{short_name} · {status.label}")
 
 
@@ -134,10 +142,11 @@ class GameListPanel(ctk.CTkFrame):
         on_detect_games: Callable[[], None],
         on_run_all: Callable[[], None],
         on_stop_all: Callable[[], None],
+        on_move: Optional[Callable[[int], None]] = None,
     ) -> None:
         super().__init__(
             parent,
-            width=192,
+            width=224,
             fg_color=theme.BG_CARD,
             corner_radius=10,
             border_width=1,
@@ -145,16 +154,20 @@ class GameListPanel(ctk.CTkFrame):
         )
         self.on_select = on_select
         self.on_open_hub = on_open_hub
+        self._on_move = on_move
         self.rows: dict[str, GameListRow] = {}
+        self._ordered_tasks: list[TaskConfig] = []
+        self._selected_task_id: Optional[str] = None
         self._empty_widgets: list[ctk.CTkBaseClass] = []
         self._empty_hub_btn: Optional[ctk.CTkButton] = None
+        self._no_match_lbl: Optional[theme.FlatLabel] = None
 
         self.grid_propagate(False)
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=1)
 
         head = theme.FlatFrame(self, fg_color=theme.BG_CARD)
-        head.grid(row=0, column=0, sticky="ew", padx=10, pady=(12, 8))
+        head.grid(row=0, column=0, sticky="ew", padx=10, pady=(12, 6))
         head.grid_columnconfigure(0, weight=1)
 
         self.title_lbl = theme.FlatLabel(
@@ -166,24 +179,85 @@ class GameListPanel(ctk.CTkFrame):
         )
         self.title_lbl.grid(row=0, column=0, sticky="w")
 
-        theme.FlatButton(
-            head,
+        head_btns = theme.FlatFrame(head, fg_color=theme.BG_CARD)
+        head_btns.grid(row=0, column=1, sticky="e")
+
+        self.move_up_btn = theme.FlatButton(
+            head_btns,
+            text="▲",
+            font=(theme.FONT_FAMILY, 10),
+            fg_color=theme.NEUTRAL_BTN,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.TEXT_PRIMARY,
+            padx=5,
+            pady=2,
+            state="disabled",
+            command=lambda: self._on_move(-1) if self._on_move else None,
+        )
+        self.move_up_btn.pack(side="left", padx=(0, 3))
+        theme.attach_tooltip(self.move_up_btn, "上移選中項目（調整依序啟動順序）")
+
+        self.move_down_btn = theme.FlatButton(
+            head_btns,
+            text="▼",
+            font=(theme.FONT_FAMILY, 10),
+            fg_color=theme.NEUTRAL_BTN,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.TEXT_PRIMARY,
+            padx=5,
+            pady=2,
+            state="disabled",
+            command=lambda: self._on_move(1) if self._on_move else None,
+        )
+        self.move_down_btn.pack(side="left", padx=(0, 3))
+        theme.attach_tooltip(self.move_down_btn, "下移選中項目（調整依序啟動順序）")
+
+        self.add_btn = theme.FlatButton(
+            head_btns,
             text="＋",
             font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
             padx=7,
-            pady=2,
+            pady=1,
             command=on_add,
-        ).grid(row=0, column=1, sticky="e")
+        )
+        self.add_btn.pack(side="left")
+        theme.attach_tooltip(self.add_btn, "新增自訂遊戲自動化工具或腳本")
+
+        self.filter_var = ctk.StringVar(value="")
+        self.filter_entry = ctk.CTkEntry(
+            self,
+            textvariable=self.filter_var,
+            placeholder_text="篩選遊戲或工具...",
+            height=28,
+            font=(theme.FONT_FAMILY, 11),
+            bg_color=theme.BG_CARD,
+        )
+        self.filter_entry.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 6))
+        self.filter_var.trace_add("write", lambda *_: self._apply_filter())
 
         self.scroll = ctk.CTkScrollableFrame(self, fg_color=theme.BG_CARD, corner_radius=0)
-        self.scroll.grid(row=1, column=0, sticky="nsew", padx=4, pady=(0, 6))
+        self.scroll.grid(row=2, column=0, sticky="nsew", padx=4, pady=(0, 4))
         self.scroll.grid_columnconfigure(0, weight=1)
 
+        self.queue_banner = theme.FlatLabel(
+            self,
+            text="",
+            font=(theme.FONT_FAMILY, 10, "bold"),
+            fg_color=theme.ACCENT_SOFT,
+            text_color=theme.ACCENT,
+            anchor="center",
+            padx=6,
+            pady=4,
+            wraplength=200,
+        )
+        self.queue_banner.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 4))
+        self.queue_banner.grid_remove()
+
         foot = theme.FlatFrame(self, fg_color=theme.BG_CARD)
-        foot.grid(row=2, column=0, sticky="ew", padx=8, pady=(4, 10))
+        foot.grid(row=4, column=0, sticky="ew", padx=8, pady=(4, 10))
         foot.grid_columnconfigure(0, weight=1)
 
         self.detect_btn = ctk.CTkButton(
@@ -233,6 +307,59 @@ class GameListPanel(ctk.CTkFrame):
         self._empty_widgets.clear()
         self._empty_hub_btn = None
 
+    def _clear_no_match(self) -> None:
+        if self._no_match_lbl is not None:
+            if self._no_match_lbl.winfo_exists():
+                self._no_match_lbl.destroy()
+            self._no_match_lbl = None
+
+    def _update_move_buttons(self) -> None:
+        if self._on_move is None or self.filter_var.get().strip():
+            self.move_up_btn.configure(state="disabled")
+            self.move_down_btn.configure(state="disabled")
+            return
+        ids = [t.id for t in self._ordered_tasks]
+        if not self._selected_task_id or self._selected_task_id not in ids:
+            self.move_up_btn.configure(state="disabled")
+            self.move_down_btn.configure(state="disabled")
+            return
+        idx = ids.index(self._selected_task_id)
+        self.move_up_btn.configure(state="normal" if idx > 0 else "disabled")
+        self.move_down_btn.configure(state="normal" if idx < len(ids) - 1 else "disabled")
+
+    def _apply_filter(self) -> None:
+        if not self._ordered_tasks:
+            self._clear_no_match()
+            self._update_move_buttons()
+            return
+        keyword = self.filter_var.get().strip().lower()
+        visible_idx = 0
+        for task in self._ordered_tasks:
+            row = self.rows.get(task.id)
+            if row is None or not row.winfo_exists():
+                continue
+            matched = not keyword or keyword in task.game.lower() or keyword in task.name.lower()
+            if matched:
+                row.grid(row=visible_idx, column=0, sticky="ew", padx=2, pady=3)
+                visible_idx += 1
+            else:
+                row.grid_remove()
+
+        if visible_idx == 0:
+            if self._no_match_lbl is None or not self._no_match_lbl.winfo_exists():
+                self._no_match_lbl = theme.FlatLabel(
+                    self.scroll,
+                    text="找不到符合篩選條件的項目",
+                    font=(theme.FONT_FAMILY, 11),
+                    fg_color=theme.BG_CARD,
+                    text_color=theme.TEXT_SECONDARY,
+                    anchor="center",
+                )
+            self._no_match_lbl.grid(row=0, column=0, pady=24, sticky="ew")
+        else:
+            self._clear_no_match()
+        self._update_move_buttons()
+
     def render_tasks(
         self,
         tasks: list[TaskConfig],
@@ -240,9 +367,12 @@ class GameListPanel(ctk.CTkFrame):
         get_status: Callable[[str], TaskStatus],
     ) -> None:
         """依 task.id 差異更新列表，保留既有列元件與捲動位置。"""
+        self._ordered_tasks = list(tasks)
+        self._selected_task_id = selected_task_id
         self.title_lbl.configure(text=f"遊戲實例清單 ({len(tasks)})" if tasks else "遊戲實例清單")
 
         if not tasks:
+            self._clear_no_match()
             for row in self.rows.values():
                 if row.winfo_exists():
                     row.destroy()
@@ -266,6 +396,7 @@ class GameListPanel(ctk.CTkFrame):
                 )
                 self._empty_hub_btn.grid(row=1, column=0, padx=8, pady=4, sticky="ew")
                 self._empty_widgets = [empty_lbl, self._empty_hub_btn]
+            self._update_move_buttons()
             return
 
         self._clear_empty_state()
@@ -277,14 +408,13 @@ class GameListPanel(ctk.CTkFrame):
                 if stale_row.winfo_exists():
                     stale_row.destroy()
 
-        for idx, task in enumerate(tasks):
+        for task in tasks:
             status = get_status(task.id)
             is_selected = task.id == selected_task_id
             existing = self.rows.get(task.id)
             if existing is not None and existing.winfo_exists():
                 existing.update_task(task, status)
                 existing.set_selected(is_selected)
-                existing.grid(row=idx, column=0, sticky="ew", padx=2, pady=3)
             else:
                 row = GameListRow(
                     self.scroll,
@@ -293,12 +423,26 @@ class GameListPanel(ctk.CTkFrame):
                     selected=is_selected,
                     on_select=self.on_select,
                 )
-                row.grid(row=idx, column=0, sticky="ew", padx=2, pady=3)
                 self.rows[task.id] = row
 
+        self._apply_filter()
+
     def set_selected(self, task_id: Optional[str]) -> None:
+        self._selected_task_id = task_id
         for tid, row in self.rows.items():
             row.set_selected(tid == task_id)
+        self._update_move_buttons()
+
+    def update_queue_banner(self, queue_count: int, cooldown_remaining: float) -> None:
+        if cooldown_remaining > 0.2:
+            sec = max(1, int(round(cooldown_remaining)))
+            self.queue_banner.configure(text=f"⏳ 冷卻倒數 {sec}s · 待執行 {queue_count} 項")
+            self.queue_banner.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 4))
+        elif queue_count > 0:
+            self.queue_banner.configure(text=f"📋 佇列排隊中：{queue_count} 項待執行")
+            self.queue_banner.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 4))
+        else:
+            self.queue_banner.grid_remove()
 
     def update_row_status(self, task_id: str, status: TaskStatus) -> None:
         row = self.rows.get(task_id)
@@ -317,6 +461,7 @@ class GameListPanel(ctk.CTkFrame):
 
     def apply_theme_colors(self, selected_task_id: Optional[str]) -> None:
         self.run_all_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER)
+        self.queue_banner.configure(fg_color=theme.ACCENT_SOFT, text_color=theme.ACCENT)
         if self._empty_hub_btn is not None and self._empty_hub_btn.winfo_exists():
             self._empty_hub_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER)
         self.set_selected(selected_task_id)

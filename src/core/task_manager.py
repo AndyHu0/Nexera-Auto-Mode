@@ -9,6 +9,7 @@ from pathlib import Path
 import queue
 import re
 import threading
+import time
 from typing import Optional
 
 from src.catalog import CATALOG_BY_ID
@@ -56,6 +57,8 @@ class TaskManager:
         self._pending_queue: deque[str] = deque()
         self._queued_mode_overrides: dict[str, LaunchMode] = {}
         self._queued_skip_post_kill: set[str] = set()
+        self._run_started_at: dict[str, float] = {}
+        self._cooldown_until: float = 0.0
         self._cooldown_cancel = threading.Event()
         self.event_queue: queue.Queue[UIEvent] = queue.Queue()
 
@@ -208,6 +211,25 @@ class TaskManager:
             task.selected_mode = mode_label
             self._persist_tasks_locked()
 
+    def move_task(self, task_id: str, delta: int) -> bool:
+        """上下移動任務順序（delta=-1 上移、+1 下移），並同步持久化至 tasks.json。"""
+        if delta == 0:
+            return False
+        with self._lock:
+            if task_id not in self._task_order:
+                return False
+            idx = self._task_order.index(task_id)
+            target = idx + delta
+            if not (0 <= target < len(self._task_order)):
+                return False
+            self._task_order[idx], self._task_order[target] = (
+                self._task_order[target],
+                self._task_order[idx],
+            )
+            self._persist_tasks_locked()
+        self._emit("tasks_changed", task_id=task_id)
+        return True
+
     def delete_task(self, task_id: str) -> bool:
         with self._lock:
             if task_id in self._runners:
@@ -218,6 +240,7 @@ class TaskManager:
                 self._task_order.remove(task_id)
             self._statuses.pop(task_id, None)
             self._logs.pop(task_id, None)
+            self._run_started_at.pop(task_id, None)
             self._persist_tasks_locked()
         self._emit("tasks_changed", task_id=task_id)
         return True
@@ -255,6 +278,22 @@ class TaskManager:
     def get_queue_snapshot(self) -> list[str]:
         with self._lock:
             return list(self._pending_queue)
+
+    def get_runtime_snapshot(self) -> dict[str, object]:
+        now_mono = time.monotonic()
+        with self._lock:
+            running_elapsed = {
+                tid: max(0.0, now_mono - started)
+                for tid, started in self._run_started_at.items()
+                if tid in self._runners
+            }
+            queue_ids = list(self._pending_queue)
+            cooldown_rem = max(0.0, self._cooldown_until - now_mono) if self._cooldown_until > now_mono else 0.0
+        return {
+            "running_elapsed": running_elapsed,
+            "queue_ids": queue_ids,
+            "cooldown_remaining": cooldown_rem,
+        }
 
     def set_serialize_execution(self, enabled: bool) -> None:
         with self._lock:
@@ -379,6 +418,7 @@ class TaskManager:
     def stop_all(self) -> None:
         self._cooldown_cancel.set()
         with self._lock:
+            self._cooldown_until = 0.0
             queued_ids = list(self._pending_queue)
             self._pending_queue.clear()
             self._queued_mode_overrides.clear()
@@ -446,6 +486,8 @@ class TaskManager:
         skip_post_kill: bool = False,
     ) -> None:
         self._cooldown_cancel.clear()
+        self._cooldown_until = 0.0
+        self._run_started_at[task.id] = time.monotonic()
         task.last_run_at = now_str()
         self._persist_tasks_locked()
         self._set_status_locked(task.id, TaskStatus.RUNNING)
@@ -511,6 +553,7 @@ class TaskManager:
 
         with self._lock:
             self._runners.pop(task_id, None)
+            self._run_started_at.pop(task_id, None)
             task = self._tasks.get(task_id)
             if task is not None:
                 task.last_exit_code = exit_code
@@ -532,6 +575,7 @@ class TaskManager:
                 cooldown_sec = max(0, int(self.settings.cooldown_seconds))
                 if cooldown_sec > 0 and not stopped_by_user:
                     should_cooldown = True
+                    self._cooldown_until = time.monotonic() + cooldown_sec
                     next_preview_id = self._pending_queue[0]
                     self._append_log_locked(
                         next_preview_id,
@@ -550,8 +594,11 @@ class TaskManager:
 
             def _after_cooldown() -> None:
                 if self._cooldown_cancel.wait(cooldown_sec):
+                    with self._lock:
+                        self._cooldown_until = 0.0
                     return
                 with self._lock:
+                    self._cooldown_until = 0.0
                     self._dispatch_next_from_queue_locked()
 
             threading.Thread(target=_after_cooldown, name="QueueCooldown", daemon=True).start()

@@ -22,6 +22,7 @@ class TaskDetailPanel(ctk.CTkFrame):
         on_open_folder: Callable[[], None],
         on_edit: Callable[[], None],
         on_delete: Callable[[], None],
+        on_select_mode: Optional[Callable[[str], None]] = None,
     ) -> None:
         super().__init__(
             parent,
@@ -31,6 +32,8 @@ class TaskDetailPanel(ctk.CTkFrame):
             border_color=theme.BORDER_CARD,
         )
         self.project_root = project_root
+        self._on_select_mode = on_select_mode
+        self._updating_mode_ui: bool = False
         self._last_center_wrap_w: int = 0
 
         self.grid_columnconfigure(0, weight=1)
@@ -142,6 +145,34 @@ class TaskDetailPanel(ctk.CTkFrame):
             command=on_toggle_daily,
         )
         self.daily_btn.grid(row=0, column=1, rowspan=2, padx=(6, 12), pady=12)
+
+        # 快捷啟動模式選擇列（僅於任務具備 2 種以上啟動模式時顯示）
+        self.mode_row = theme.FlatFrame(daily_card, fg_color=theme.BG_MAIN)
+        self.mode_row.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+        self.mode_row.grid_columnconfigure(1, weight=1)
+
+        theme.FlatLabel(
+            self.mode_row,
+            text="啟動模式：",
+            font=(theme.FONT_FAMILY, 11, "bold"),
+            fg_color=theme.BG_MAIN,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 6))
+
+        self.mode_var = ctk.StringVar(value="")
+        self.mode_menu = ctk.CTkOptionMenu(
+            self.mode_row,
+            values=[""],
+            variable=self.mode_var,
+            height=28,
+            font=(theme.FONT_FAMILY, 11),
+            dropdown_font=(theme.FONT_FAMILY, 11),
+            bg_color=theme.BG_MAIN,
+            command=self._handle_mode_change,
+        )
+        self.mode_menu.grid(row=0, column=1, sticky="ew")
+        self.mode_row.grid_remove()
 
         # 操作卡片 2：開啟頁面設定
         gui_card = ctk.CTkFrame(
@@ -373,6 +404,12 @@ class TaskDetailPanel(ctk.CTkFrame):
             parts.append("尚未執行過")
         return "  ·  ".join(parts)
 
+    def _handle_mode_change(self, mode_label: str) -> None:
+        if self._updating_mode_ui:
+            return
+        if self._on_select_mode is not None:
+            self._on_select_mode(mode_label)
+
     def render_task(self, task: Optional[TaskConfig], status: Optional[TaskStatus] = None) -> None:
         if task is None:
             self.game_badge.configure(text=" Nexora ")
@@ -384,6 +421,7 @@ class TaskDetailPanel(ctk.CTkFrame):
             self.info_path_lbl.configure(text="-")
             self.info_meta_lbl.configure(text="-")
             self.info_notes_lbl.configure(text="-")
+            self.mode_row.grid_remove()
             for btn in (self.daily_btn, self.gui_btn, self.folder_btn, self.edit_btn, self.delete_btn):
                 btn.configure(state="disabled")
             return
@@ -393,12 +431,26 @@ class TaskDetailPanel(ctk.CTkFrame):
         for btn in (self.folder_btn, self.edit_btn, self.delete_btn):
             btn.configure(state="normal")
 
-        daily_mode = task.resolve_daily_mode()
+        modes = task.get_modes()
+        active_mode = task.active_mode()
+        if len(modes) > 1:
+            labels = [m.label for m in modes]
+            chosen = active_mode.label if active_mode else labels[0]
+            self._updating_mode_ui = True
+            try:
+                self.mode_menu.configure(values=labels)
+                self.mode_var.set(chosen)
+            finally:
+                self._updating_mode_ui = False
+            self.mode_row.grid()
+        else:
+            self.mode_row.grid_remove()
+
         daily_exe = task.resolved_executable_path(
             base_dir=self.project_root,
-            mode_label=daily_mode.label if daily_mode else None,
+            mode_label=active_mode.label if active_mode else None,
         )
-        daily_args = daily_mode.arguments if daily_mode else task.arguments
+        daily_args = active_mode.arguments if active_mode else task.arguments
         daily_exe_name = Path(daily_exe).name if daily_exe else "-"
         self.daily_cmd_lbl.configure(text=f"{daily_exe_name} {daily_args}".strip())
 
@@ -435,6 +487,7 @@ class TaskDetailPanel(ctk.CTkFrame):
                 state="normal",
             )
             self.gui_btn.configure(state="disabled")
+            self.mode_menu.configure(state="disabled")
         elif status == TaskStatus.QUEUED:
             self.daily_btn.configure(
                 text="✕ 取消排隊",
@@ -443,6 +496,7 @@ class TaskDetailPanel(ctk.CTkFrame):
                 state="normal",
             )
             self.gui_btn.configure(state="disabled")
+            self.mode_menu.configure(state="disabled")
         elif status == TaskStatus.STOPPING:
             self.daily_btn.configure(
                 text="中止中...",
@@ -451,6 +505,7 @@ class TaskDetailPanel(ctk.CTkFrame):
                 state="disabled",
             )
             self.gui_btn.configure(state="disabled")
+            self.mode_menu.configure(state="disabled")
         else:
             self.daily_btn.configure(
                 text="▶ 啟動每日",
@@ -460,6 +515,22 @@ class TaskDetailPanel(ctk.CTkFrame):
                 state="normal",
             )
             self.gui_btn.configure(state="normal")
+            self.mode_menu.configure(state="normal")
+
+    def update_runtime(
+        self,
+        task: Optional[TaskConfig],
+        status: Optional[TaskStatus],
+        elapsed_seconds: Optional[float],
+    ) -> None:
+        if task is None or status != TaskStatus.RUNNING or elapsed_seconds is None:
+            return
+        total_sec = max(0, int(elapsed_seconds))
+        hours, rem = divmod(total_sec, 3600)
+        mins, secs = divmod(rem, 60)
+        elapsed_str = f"{hours:02d}:{mins:02d}:{secs:02d}" if hours > 0 else f"{mins:02d}:{secs:02d}"
+        limit_str = f" / {task.timeout_minutes:02d}:00" if task.timeout_minutes > 0 else ""
+        self.status_lbl.configure(text=f"{status.label} · {elapsed_str}{limit_str}")
 
     def apply_theme_colors(self, task: Optional[TaskConfig], status: Optional[TaskStatus]) -> None:
         self.game_badge.configure(fg_color=theme.ACCENT_SOFT, text_color=theme.ACCENT)

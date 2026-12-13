@@ -147,10 +147,14 @@ class TaskConfig:
         return modes[0]
 
     def resolve_daily_mode(self) -> Optional[LaunchMode]:
-        """解析「啟動每日」對應模式：優先選取帶自動日常參數的模式，否則退回第一個模式。"""
+        """解析「啟動每日」對應模式：若目前選取模式帶自動參數則優先使用，否則選取首個帶參數模式。"""
         modes = self.get_modes()
         if not modes:
             return None
+        selected = next((m for m in modes if m.label == self.selected_mode), None)
+        has_any_cli = any(m.arguments.strip() for m in modes)
+        if selected is not None and (selected.arguments.strip() or not has_any_cli):
+            return selected
         for mode in modes:
             if mode.arguments.strip():
                 return mode

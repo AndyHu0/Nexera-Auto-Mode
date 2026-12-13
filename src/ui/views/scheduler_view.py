@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from tkinter import messagebox
-from typing import Callable
+from typing import Callable, Optional
 import customtkinter as ctk
 
 from src.core.scheduler import SchedulerEngine, compute_next_run
@@ -28,7 +29,8 @@ class SchedulerView(ctk.CTkFrame):
         self.on_switch_to_dashboard = on_switch_to_dashboard
 
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(1, weight=0)
+        self.grid_rowconfigure(2, weight=1)
         self._pipeline_labels: list[theme.FlatLabel] = []
         self._rule_badges: list[ctk.CTkLabel] = []
         self._rule_switches: list[ctk.CTkSwitch] = []
@@ -36,6 +38,7 @@ class SchedulerView(ctk.CTkFrame):
         self._rule_widgets: dict[str, dict[str, object]] = {}
         self._empty_add_btn: ctk.CTkButton | None = None
         self._last_scroll_wrap_w: int = 0
+        self._last_summary_minute: str = ""
         self._build_ui()
         self.refresh()
         self._tick_clock()
@@ -77,8 +80,39 @@ class SchedulerView(ctk.CTkFrame):
         )
         self.add_btn.grid(row=0, column=1, sticky="e")
 
+        # 排程總覽摘要卡（已啟用組數 + 最近下次觸發時間倒數）
+        self.summary_card = ctk.CTkFrame(
+            self,
+            fg_color=theme.BG_CARD,
+            corner_radius=10,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+        )
+        self.summary_card.grid(row=1, column=0, sticky="ew", padx=22, pady=(0, 10))
+        self.summary_card.grid_columnconfigure(1, weight=1)
+
+        self.summary_count_lbl = theme.FlatLabel(
+            self.summary_card,
+            text="已啟用 0 / 0 組定時排程",
+            font=(theme.FONT_FAMILY, 12, "bold"),
+            fg_color=theme.BG_CARD,
+            text_color=theme.TEXT_PRIMARY,
+            anchor="w",
+        )
+        self.summary_count_lbl.grid(row=0, column=0, sticky="w", padx=(14, 10), pady=10)
+
+        self.summary_next_lbl = theme.FlatLabel(
+            self.summary_card,
+            text="目前無啟用中的定時排程",
+            font=(theme.FONT_FAMILY, 12),
+            fg_color=theme.BG_CARD,
+            text_color=theme.TEXT_SECONDARY,
+            anchor="e",
+        )
+        self.summary_next_lbl.grid(row=0, column=1, sticky="e", padx=(10, 14), pady=10)
+
         self.list_scroll = ctk.CTkScrollableFrame(self, fg_color=theme.BG_MAIN, corner_radius=0)
-        self.list_scroll.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
+        self.list_scroll.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 14))
         self.list_scroll.grid_columnconfigure(0, weight=1)
         theme.bind_scroll_resize(self.list_scroll, self._on_scroll_resize)
 
@@ -96,17 +130,47 @@ class SchedulerView(ctk.CTkFrame):
             if lbl.winfo_exists():
                 lbl.configure(wraplength=wrap)
 
+    def _update_summary_bar(self, now: Optional[datetime] = None) -> None:
+        ref = now or datetime.now()
+        rules = self.scheduler.list_rules()
+        enabled_rules = [r for r in rules if r.enabled]
+        self.summary_count_lbl.configure(text=f"已啟用 {len(enabled_rules)} / {len(rules)} 組定時排程")
+
+        nearest: Optional[tuple[datetime, ScheduleRule]] = None
+        for rule in enabled_rules:
+            nxt = compute_next_run(rule, ref)
+            if nxt is not None and (nearest is None or nxt < nearest[0]):
+                nearest = (nxt, rule)
+
+        if nearest is None:
+            self.summary_next_lbl.configure(text="目前無啟用中的定時排程", text_color=theme.TEXT_SECONDARY)
+            return
+
+        nxt_dt, nxt_rule = nearest
+        delta_min = max(1, int((nxt_dt - ref).total_seconds() // 60))
+        hours, mins = divmod(delta_min, 60)
+        rel = f"約 {hours} 小時 {mins} 分後" if hours > 0 else f"約 {mins} 分鐘後"
+        self.summary_next_lbl.configure(
+            text=f"最近觸發：{nxt_rule.name} · {nxt_dt.strftime('%m-%d %H:%M')}（{rel}）",
+            text_color=theme.ACCENT,
+        )
+
     def _tick_clock(self) -> None:
         if not self.winfo_exists():
             return
         if self.winfo_ismapped():
             now = datetime.now()
             self.clock_label.configure(text=f"目前時間：{now.strftime('%Y-%m-%d %H:%M:%S')}")
+            minute_key = now.strftime("%Y-%m-%d %H:%M")
+            if minute_key != self._last_summary_minute:
+                self._last_summary_minute = minute_key
+                self._update_summary_bar(now)
         self.after(1000, self._tick_clock)
 
     def apply_theme_colors(self) -> None:
         """免重建即時更新排程頁 Flexoki 強調色系。"""
         self.add_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER)
+        self._update_summary_bar()
         if self._empty_add_btn is not None and self._empty_add_btn.winfo_exists():
             self._empty_add_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER)
         for badge in self._rule_badges:
@@ -131,6 +195,7 @@ class SchedulerView(ctk.CTkFrame):
 
         rules = self.scheduler.list_rules()
         task_map = {t.id: t for t in self.task_manager.list_tasks()}
+        self._update_summary_bar()
 
         if not rules:
             empty = ctk.CTkFrame(
@@ -245,9 +310,36 @@ class SchedulerView(ctk.CTkFrame):
             pipe_lbl.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 6))
             self._pipeline_labels.append(pipe_lbl)
 
+            # 路徑健檢警示（綁定任務已移除或目標執行檔尚未安裝）
+            missing_tasks = [tid for tid in rule.task_ids if tid not in task_map]
+            missing_exes: list[str] = []
+            for tid in rule.task_ids:
+                if tid in task_map:
+                    resolved_exe = task_map[tid].resolved_executable_path(base_dir=self.task_manager.project_root)
+                    if not resolved_exe or not Path(resolved_exe).exists():
+                        missing_exes.append(task_map[tid].name)
+
+            warn_text = ""
+            if not rule.task_ids:
+                warn_text = "⚠️ 此排程尚未綁定任何任務"
+            elif missing_tasks or missing_exes:
+                warn_text = "⚠️ 部分綁定工具尚未安裝或找不到執行檔路徑，觸發時可能略過或失敗"
+
+            next_row = 2
+            if warn_text:
+                theme.FlatLabel(
+                    card,
+                    text=warn_text,
+                    font=(theme.FONT_FAMILY, 11),
+                    fg_color=theme.BG_CARD,
+                    text_color=theme.WARNING,
+                    anchor="w",
+                ).grid(row=next_row, column=0, sticky="ew", padx=16, pady=(0, 4))
+                next_row += 1
+
             # 下次執行與按鈕列
             bottom_row = theme.FlatFrame(card, fg_color=theme.BG_CARD)
-            bottom_row.grid(row=2, column=0, sticky="ew", padx=16, pady=(4, 14))
+            bottom_row.grid(row=next_row, column=0, sticky="ew", padx=16, pady=(4, 14))
             bottom_row.grid_columnconfigure(0, weight=1)
 
             next_dt = compute_next_run(rule, now)
@@ -337,6 +429,7 @@ class SchedulerView(ctk.CTkFrame):
         next_str = next_dt.strftime("%Y-%m-%d %H:%M") if next_dt else "已停用"
         last_str = rule.last_triggered_at or "尚未觸發"
         widgets["meta"].configure(text=f"下次預計執行：{next_str}   ·   上次觸發：{last_str}")  # type: ignore[union-attr]
+        self._update_summary_bar()
 
     def _trigger_now(self, rule_id: str) -> None:
         count = self.scheduler.trigger_now(rule_id)

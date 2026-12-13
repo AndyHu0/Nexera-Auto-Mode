@@ -28,8 +28,7 @@ class ScheduleDialog(ctk.CTkToplevel):
         )
 
         self.title("編輯定時排程" if existing_rule else "新增定時排程")
-        self.geometry("620x660")
-        self.minsize(560, 600)
+        theme.setup_dialog_window(self, parent, default_w=620, default_h=650, min_w=560, min_h=500)
         self.transient(parent)
         self.grab_set()
         self.configure(fg_color=theme.BG_MAIN)

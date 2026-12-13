@@ -36,11 +36,24 @@ class TestUISmoke(unittest.TestCase):
                         arguments="--startOneDragon",
                         run_as_admin=True,
                         log_watch_pattern="log/*.log",
+                        catalog_id="bettergi",
                         launch_modes=[
                             {"label": "直接跑一條龍", "arguments": "--startOneDragon", "executable_override": ""},
+                            {"label": "僅採集測試 (CLI)", "arguments": "--collect", "executable_override": ""},
                             {"label": "開啟設定介面", "arguments": "", "executable_override": ""},
                         ],
                         selected_mode="直接跑一條龍",
+                        last_run_at="2026-12-13 04:05:00",
+                    )
+                )
+                t2 = app.task_manager.add_task(
+                    TaskConfig(
+                        name="OneDragon 測試卡片",
+                        game="絕區零",
+                        tool_type="exe",
+                        executable_path=r"tools\zzz_onedragon\OneDragon-RuntimeLauncher.exe",
+                        arguments="-o -c",
+                        run_as_admin=True,
                     )
                 )
                 app.scheduler.add_rule(
@@ -65,7 +78,7 @@ class TestUISmoke(unittest.TestCase):
                 app.dashboard_view.refresh()
                 app._on_tasks_mutated()
 
-                # 驗證單一掛載（grid/grid_remove 互斥）與舊 hub 別名導向
+                # 驗證單一掛載（grid/grid_remove 互斥）與舊 hub 別名自動定位至開源工具子分頁
                 expected_tabs = [
                     ("scheduler", "scheduler"),
                     ("settings", "settings"),
@@ -80,6 +93,16 @@ class TestUISmoke(unittest.TestCase):
                     self.assertEqual(mounted, [exp_tab])
                 self.assertIsNotNone(app.scheduler_view)
                 self.assertIsNotNone(app.settings_view)
+                self.assertEqual(app.settings_view.active_section, "tools")
+
+                # 驗證設定頁三段子分頁切換與自動存檔
+                app.settings_view.show_section("notifications")
+                self.assertEqual(app.settings_view.active_section, "notifications")
+                app.settings_view.show_section("general")
+                self.assertEqual(app.settings_view.active_section, "general")
+                app.settings_view.cooldown_var.set("12")
+                app.settings_view._flush_auto_save()
+                self.assertEqual(app.settings.cooldown_seconds, 12)
 
                 # 驗證可收合窄圖示側欄切換、子容器顯隱與設定持久化
                 self.assertFalse(app._sidebar_collapsed)
@@ -145,17 +168,41 @@ class TestUISmoke(unittest.TestCase):
                 self.assertTrue(app.settings_view.dark_var.get())
                 self.assertEqual(app.settings_view.dark_switch.cget("text"), "深色")
 
-                # 驗證任務工作台「啟動每日」與「開啟頁面設定」模式解析
-                daily_mode = t.resolve_daily_mode()
-                gui_mode = t.resolve_settings_gui_mode()
+                # 驗證任務工作台「啟動模式切換」與「開啟頁面設定」模式解析
+                app.show_tab("dashboard")
+                app.dashboard_view.select_task(t.id)
+                app.dashboard_view._on_select_mode("僅採集測試 (CLI)")
+                updated_t = app.task_manager.get_task(t.id)
+                assert updated_t is not None
+                self.assertEqual(updated_t.selected_mode, "僅採集測試 (CLI)")
+                self.assertIn("--collect", app.dashboard_view.detail_panel.daily_cmd_lbl.cget("text"))
+                daily_mode = updated_t.resolve_daily_mode()
+                gui_mode = updated_t.resolve_settings_gui_mode()
                 self.assertIsNotNone(daily_mode)
-                self.assertEqual(daily_mode.arguments, "--startOneDragon")
+                self.assertEqual(daily_mode.arguments, "--collect")
                 self.assertEqual(gui_mode.arguments, "")
 
-                # 驗證遊戲列表差異更新（refresh 後既有 GameListRow 實例不重建）
+                # 驗證遊戲列表差異更新、關鍵字過濾與上下調整順序
                 orig_row = app.dashboard_view._rows[t.id]
+                app.dashboard_view.list_panel.filter_var.set("絕區零")
+                app.update_idletasks()
+                self.assertEqual(orig_row.winfo_manager(), "")
+                self.assertEqual(app.dashboard_view._rows[t2.id].winfo_manager(), "grid")
+                app.dashboard_view.list_panel.filter_var.set("")
                 app.dashboard_view.refresh()
                 self.assertIs(app.dashboard_view._rows[t.id], orig_row)
+                self.assertEqual(orig_row.winfo_manager(), "grid")
+
+                self.assertTrue(app.task_manager.move_task(t.id, 1))
+                self.assertEqual([x.id for x in app.task_manager.list_tasks()], [t2.id, t.id])
+                self.assertTrue(app.task_manager.move_task(t.id, -1))
+                self.assertEqual([x.id for x in app.task_manager.list_tasks()], [t.id, t2.id])
+
+                # 驗證執行期快照介面可正常呼叫
+                snap = app.task_manager.get_runtime_snapshot()
+                self.assertEqual(snap["running_elapsed"], {})
+                self.assertEqual(snap["queue_ids"], [])
+                app.dashboard_view.tick_runtime_ui()
 
                 # 驗證日誌批次插入與關鍵字搜尋過濾
                 from src.models import LogEntry, LogLevel
@@ -171,13 +218,33 @@ class TestUISmoke(unittest.TestCase):
                 app.dashboard_view._reload_logs()
                 self.assertEqual(app.dashboard_view._displayed_log_count, 0)  # task_manager buffer empty in direct append test
 
-                # 驗證排程開關原地切換不重建卡片元件
+                # 驗證排程開關原地切換不重建卡片元件與頂部摘要更新
                 app.show_tab("scheduler")
+                self.assertIn("已啟用 1 / 1", app.scheduler_view.summary_count_lbl.cget("text"))
                 rule_id = app.scheduler.list_rules()[0].id
                 orig_sw = app.scheduler_view._rule_widgets[rule_id]["switch"]
                 app.scheduler_view._toggle_rule(rule_id, False)
                 self.assertIs(app.scheduler_view._rule_widgets[rule_id]["switch"], orig_sw)
                 self.assertEqual(orig_sw.cget("text"), "已停用")
+                self.assertIn("已啟用 0 / 1", app.scheduler_view.summary_count_lbl.cget("text"))
+
+                # 驗證 TaskDialog 編輯既有開源工具時保留 catalog_id/launch_modes/last_run_at 並同步修改參數
+                saved_tasks: list[TaskConfig] = []
+                td_edit = TaskDialog(
+                    app,
+                    on_save=lambda saved: saved_tasks.append(saved),
+                    existing_task=updated_t,
+                    existing_games=["原神"],
+                )
+                td_edit.withdraw()
+                td_edit.args_entry.delete(0, "end")
+                td_edit.args_entry.insert(0, "--collect --fast")
+                td_edit._submit()
+                self.assertEqual(len(saved_tasks), 1)
+                self.assertEqual(saved_tasks[0].catalog_id, "bettergi")
+                self.assertEqual(saved_tasks[0].last_run_at, "2026-12-13 04:05:00")
+                self.assertEqual(len(saved_tasks[0].launch_modes), 3)
+                self.assertEqual(saved_tasks[0].resolved_arguments(), "--collect --fast")
 
                 # 驗證兩個對話框可正常建立並套用範本
                 td = TaskDialog(app, on_save=lambda _: None, existing_games=["原神"])

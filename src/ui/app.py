@@ -1,10 +1,11 @@
-﻿"""Nexora V1.0.2 主視窗框架：可收合窄圖示側欄、左下角設定入口、Flexoki 多色系與流暢分頁切換。"""
+﻿"""Nexora V1.1.0 主視窗框架：統一圓角可收合窄圖示側欄、左下角設定入口、Flexoki 多色系與即時執行狀態同步。"""
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
 import sys
+import time
 from tkinter import messagebox
 from typing import Optional
 import customtkinter as ctk
@@ -24,7 +25,7 @@ from src.utils.win_admin import relaunch_as_admin
 logger = logging.getLogger(__name__)
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.0.2"
+APP_VERSION = "V1.1.0"
 
 SIDEBAR_EXPANDED_WIDTH = 198
 SIDEBAR_COLLAPSED_WIDTH = 62
@@ -75,7 +76,7 @@ class App(ctk.CTk):
             ),
         )
 
-        self._nav_buttons: dict[str, theme.FlatButton] = {}
+        self._nav_buttons: dict[str, ctk.CTkButton] = {}
         self._nav_meta: dict[str, tuple[str, str]] = {
             "dashboard": ("⊞", "任務工作台"),
             "scheduler": ("◷", "定時排程"),
@@ -92,6 +93,7 @@ class App(ctk.CTk):
         self._sidebar_collapsed: bool = bool(self.settings.sidebar_collapsed)
         self._settings_save_after_id: Optional[str] = None
         self._settings_dirty: bool = False
+        self._last_runtime_tick: float = 0.0
         self._mini_status_tooltip_text: str = "狀態：全部待機中"
 
         self._build_layout(initial_tab="dashboard")
@@ -229,16 +231,19 @@ class App(ctk.CTk):
             anchor="w",
         ).grid(row=1, column=1, sticky="ew")
 
-        # 精簡主導覽（僅保留：任務工作台、定時排程）
+        # 精簡主導覽（統一圓角按鈕：任務工作台、定時排程）
         for idx, key in enumerate(("dashboard", "scheduler"), start=1):
-            btn = theme.FlatButton(
+            btn = ctk.CTkButton(
                 self.sidebar,
                 text="",
+                width=40 if self._sidebar_collapsed else 178,
+                height=38,
+                corner_radius=8,
+                border_width=0,
+                bg_color=theme.BG_SIDEBAR,
                 fg_color=theme.BG_SIDEBAR,
                 hover_color=theme.NEUTRAL_BTN,
                 text_color=theme.TEXT_PRIMARY,
-                padx=8,
-                pady=9,
                 command=lambda k=key: self.show_tab(k),
             )
             btn.grid(row=idx, column=0, sticky="ew", padx=11 if self._sidebar_collapsed else 10, pady=4)
@@ -296,15 +301,18 @@ class App(ctk.CTk):
         self.mini_status_dot.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         theme.attach_tooltip(self.mini_status_dot, lambda: self._mini_status_tooltip_text)
 
-        # 左下角設定齒輪按鈕（收合只顯 ⚙、展開顯示 ⚙  設定）
-        self.settings_btn = theme.FlatButton(
+        # 左下角設定齒輪按鈕（統一圓角樣式：收合只顯 ⚙、展開顯示 ⚙  設定）
+        self.settings_btn = ctk.CTkButton(
             self.sidebar_footer,
             text="",
+            width=40 if self._sidebar_collapsed else 178,
+            height=38,
+            corner_radius=8,
+            border_width=0,
+            bg_color=theme.BG_SIDEBAR,
             fg_color=theme.BG_SIDEBAR,
             hover_color=theme.NEUTRAL_BTN,
             text_color=theme.TEXT_PRIMARY,
-            padx=8,
-            pady=9,
             command=lambda: self.show_tab("settings"),
         )
         self.settings_btn.grid(row=1, column=0, sticky="ew")
@@ -336,7 +344,7 @@ class App(ctk.CTk):
                 scheduler=self.scheduler,
                 logs_dir=self.project_root / "logs",
                 machine_profiles=self.machine_profiles,
-                on_open_hub=lambda: self.show_tab("settings"),
+                on_open_hub=lambda: self.show_tab("settings", settings_section="tools"),
                 on_tasks_mutated=self._on_tasks_mutated,
             )
             view = self.dashboard_view
@@ -438,26 +446,27 @@ class App(ctk.CTk):
                 btn.configure(
                     text=icon,
                     anchor="center",
-                    padx=2,
-                    pady=7,
+                    width=40,
                     font=(theme.FONT_FAMILY, 17),
                 )
             else:
                 btn.configure(
-                    text=f" {icon}   {label}",
+                    text=f"  {icon}   {label}",
                     anchor="w",
-                    padx=10,
-                    pady=9,
+                    width=178,
                     font=(theme.FONT_FAMILY, 13, "bold"),
                 )
 
-    def show_tab(self, tab_key: str) -> None:
-        # 舊版 "hub" 入口自動導向已整合工具下載的獨立設定頁
+    def show_tab(self, tab_key: str, settings_section: Optional[str] = None) -> None:
+        # 舊版 "hub" 入口自動導向設定頁並直接定位至「開源工具中心」子分頁
         if tab_key == "hub":
             tab_key = "settings"
+            settings_section = settings_section or "tools"
         if tab_key not in self._nav_meta:
             return
         if self._mounted_tab == tab_key:
+            if tab_key == "settings" and settings_section and self.settings_view is not None:
+                self.settings_view.show_section(settings_section)
             return
 
         prev_key = self._mounted_tab
@@ -491,9 +500,12 @@ class App(ctk.CTk):
             self.scheduler_view.clock_label.configure(
                 text=f"目前時間：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
             )
-        elif tab_key == "settings" and self._tools_dirty and self.settings_view is not None:
-            self.settings_view.refresh_tools()
-            self._tools_dirty = False
+        elif tab_key == "settings" and self.settings_view is not None:
+            if settings_section:
+                self.settings_view.show_section(settings_section)
+            if self._tools_dirty:
+                self.settings_view.refresh_tools()
+                self._tools_dirty = False
 
     def _on_tasks_mutated(self) -> None:
         if self.dashboard_view is not None:
@@ -567,10 +579,18 @@ class App(ctk.CTk):
         else:
             messagebox.showwarning("取消提權", "未能取得系統管理員權限，將維持目前模式繼續執行。", parent=self)
 
-    def _update_sidebar_status(self) -> None:
-        running = self.task_manager.get_running_count()
-        queued = len(self.task_manager.get_queue_snapshot())
-        if running or queued:
+    def _update_sidebar_status(self, snapshot: Optional[dict[str, object]] = None) -> None:
+        snap = snapshot or self.task_manager.get_runtime_snapshot()
+        running = len(snap["running_elapsed"])  # type: ignore[arg-type]
+        queued = len(snap["queue_ids"])  # type: ignore[arg-type]
+        cooldown_rem = float(snap["cooldown_remaining"])  # type: ignore[arg-type]
+        if running == 0 and cooldown_rem > 0.2:
+            summary = f"冷卻中：{max(1, int(round(cooldown_rem)))}s · 排隊：{queued}"
+            color = theme.ACCENT
+            self.queue_badge.configure(text=summary, text_color=color)
+            self.mini_status_dot.configure(text_color=color)
+            self._mini_status_tooltip_text = summary
+        elif running or queued:
             summary = f"執行中：{running} · 排隊：{queued}"
             color = theme.SUCCESS if running else theme.ACCENT
             self.queue_badge.configure(text=summary, text_color=color)
@@ -610,12 +630,19 @@ class App(ctk.CTk):
 
         if log_batch and self.dashboard_view is not None:
             self.dashboard_view.append_log_entries(log_batch)
-        if status_changed:
-            self._update_sidebar_status()
+
+        snap = self.task_manager.get_runtime_snapshot()
+        is_busy = bool(snap["running_elapsed"] or snap["queue_ids"] or float(snap["cooldown_remaining"]) > 0.0)  # type: ignore[arg-type]
+        now_mono = time.monotonic()
+        if status_changed or (is_busy and now_mono - self._last_runtime_tick >= 0.95):
+            self._last_runtime_tick = now_mono
+            self._update_sidebar_status(snap)
+            if self.dashboard_view is not None:
+                self.dashboard_view.tick_runtime_ui()
 
         next_ms = (
             POLL_INTERVAL_ACTIVE_MS
-            if (events or self.task_manager.has_active_tasks())
+            if (events or is_busy)
             else POLL_INTERVAL_IDLE_MS
         )
         self.after(next_ms, self._poll_events)
