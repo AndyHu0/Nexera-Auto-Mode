@@ -7,7 +7,7 @@ from typing import Callable, Optional
 import customtkinter as ctk
 
 from src.models import TaskConfig, TaskStatus
-from src.ui import theme
+from src.ui import icons, theme
 
 
 class TaskDetailPanel(ctk.CTkFrame):
@@ -47,12 +47,13 @@ class TaskDetailPanel(ctk.CTkFrame):
         self.game_badge = ctk.CTkLabel(
             header,
             text="",
+            compound="left",
             font=(theme.FONT_FAMILY, 11, "bold"),
             bg_color=theme.BG_CARD,
             fg_color=theme.ACCENT_SOFT,
             text_color=theme.ACCENT,
             corner_radius=6,
-            height=22,
+            height=24,
             padx=8,
         )
         self.game_badge.grid(row=0, column=0, sticky="w")
@@ -134,7 +135,9 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         self.daily_btn = ctk.CTkButton(
             daily_card,
-            text="▶ 啟動每日",
+            text="啟動每日",
+            image=icons.get_icon("play", size=14, color="#FFFCF0"),
+            compound="left",
             width=112,
             height=36,
             corner_radius=8,
@@ -208,7 +211,9 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         self.gui_btn = ctk.CTkButton(
             gui_card,
-            text="開啟頁面設定",
+            text="開啟設定",
+            image=icons.get_icon("settings", size=14, color=theme.ACCENT),
+            compound="left",
             width=112,
             height=36,
             corner_radius=8,
@@ -325,12 +330,14 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         self.folder_btn = theme.FlatButton(
             foot_btns,
-            text="目錄",
+            text=" 目錄",
+            image=icons.get_icon("folder", size=13, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
-            padx=10,
+            padx=9,
             pady=4,
             command=on_open_folder,
         )
@@ -338,12 +345,14 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         self.edit_btn = theme.FlatButton(
             foot_btns,
-            text="編輯",
+            text=" 編輯",
+            image=icons.get_icon("edit", size=13, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
-            padx=10,
+            padx=9,
             pady=4,
             command=on_edit,
         )
@@ -351,14 +360,16 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         self.delete_btn = theme.FlatButton(
             foot_btns,
-            text="刪除",
+            text=" 刪除",
+            image=icons.get_icon("trash", size=13, color=theme.DANGER),
+            compound="left",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.DANGER,
             border_width=1,
             border_color=theme.BORDER_CARD,
-            padx=10,
+            padx=9,
             pady=3,
             command=on_delete,
         )
@@ -412,7 +423,12 @@ class TaskDetailPanel(ctk.CTkFrame):
 
     def render_task(self, task: Optional[TaskConfig], status: Optional[TaskStatus] = None) -> None:
         if task is None:
-            self.game_badge.configure(text=" Nexora ")
+            self.game_badge.configure(
+                text=" Nexora ",
+                image=None,
+                fg_color=theme.ACCENT_SOFT,
+                text_color=theme.ACCENT,
+            )
             self.title_lbl.configure(text="尚未選擇遊戲工具")
             self.status_lbl.configure(text="待機中", text_color=theme.TEXT_SECONDARY)
             self.dot.configure(text_color="#6B7280")
@@ -426,7 +442,13 @@ class TaskDetailPanel(ctk.CTkFrame):
                 btn.configure(state="disabled")
             return
 
-        self.game_badge.configure(text=f" {task.game} ")
+        vis = icons.get_game_visual(task.game, task.catalog_id)
+        self.game_badge.configure(
+            text=f"  {task.game}",
+            image=icons.get_game_icon(task.game, task.catalog_id, size=14),
+            fg_color=vis.soft_bg,
+            text_color=vis.accent,
+        )
         self.title_lbl.configure(text=task.name)
         for btn in (self.folder_btn, self.edit_btn, self.delete_btn):
             btn.configure(state="normal")
@@ -481,7 +503,8 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         if status == TaskStatus.RUNNING:
             self.daily_btn.configure(
-                text="■ 強制停止",
+                text="強制停止",
+                image=icons.get_icon("stop", size=14, color="#FFFCF0"),
                 fg_color=theme.DANGER,
                 hover_color=theme.DANGER_HOVER,
                 state="normal",
@@ -490,7 +513,8 @@ class TaskDetailPanel(ctk.CTkFrame):
             self.mode_menu.configure(state="disabled")
         elif status == TaskStatus.QUEUED:
             self.daily_btn.configure(
-                text="✕ 取消排隊",
+                text="取消排隊",
+                image=icons.get_icon("x", size=14, color="#FFFCF0"),
                 fg_color=theme.WARNING,
                 hover_color=theme.WARNING_HOVER,
                 state="normal",
@@ -500,6 +524,7 @@ class TaskDetailPanel(ctk.CTkFrame):
         elif status == TaskStatus.STOPPING:
             self.daily_btn.configure(
                 text="中止中...",
+                image=icons.get_icon("clock", size=14, color="#FFFCF0"),
                 fg_color=theme.WARNING,
                 hover_color=theme.WARNING_HOVER,
                 state="disabled",
@@ -508,7 +533,8 @@ class TaskDetailPanel(ctk.CTkFrame):
             self.mode_menu.configure(state="disabled")
         else:
             self.daily_btn.configure(
-                text="▶ 啟動每日",
+                text="啟動每日",
+                image=icons.get_icon("play", size=14, color="#FFFCF0"),
                 fg_color=theme.ACCENT,
                 hover_color=theme.ACCENT_HOVER,
                 text_color="#FFFCF0",
@@ -533,8 +559,17 @@ class TaskDetailPanel(ctk.CTkFrame):
         self.status_lbl.configure(text=f"{status.label} · {elapsed_str}{limit_str}")
 
     def apply_theme_colors(self, task: Optional[TaskConfig], status: Optional[TaskStatus]) -> None:
-        self.game_badge.configure(fg_color=theme.ACCENT_SOFT, text_color=theme.ACCENT)
+        if task is not None:
+            vis = icons.get_game_visual(task.game, task.catalog_id)
+            self.game_badge.configure(
+                image=icons.get_game_icon(task.game, task.catalog_id, size=14),
+                fg_color=vis.soft_bg,
+                text_color=vis.accent,
+            )
+        else:
+            self.game_badge.configure(fg_color=theme.ACCENT_SOFT, text_color=theme.ACCENT)
         self.gui_btn.configure(
+            image=icons.get_icon("settings", size=14, color=theme.ACCENT),
             fg_color=theme.ACCENT_SOFT,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.ACCENT,

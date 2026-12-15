@@ -18,7 +18,7 @@ from src.core.tool_installer import (
     fetch_latest_release,
     filter_and_sort_assets,
 )
-from src.ui import theme
+from src.ui import icons, theme
 from src.utils.win_admin import open_in_explorer
 
 
@@ -51,7 +51,8 @@ class _CatalogToolMixin:
                 self.version_badge.configure(text="尚未安裝", text_color=theme.TEXT_SECONDARY)
             if not self._busy:
                 self.install_btn.configure(
-                    text=getattr(self, "_idle_install_text", "⬇ 一鍵下載安裝"),
+                    text=getattr(self, "_idle_install_text", " 一鍵下載安裝"),
+                    image=icons.get_icon("download", size=13, color="#FFFCF0"),
                     fg_color=theme.ACCENT,
                     hover_color=theme.ACCENT_HOVER,
                     text_color="#FFFCF0",
@@ -65,7 +66,8 @@ class _CatalogToolMixin:
                 )
                 if not self._busy:
                     self.install_btn.configure(
-                        text="⬆ 一鍵更新版本",
+                        text=" 一鍵更新版本",
+                        image=icons.get_icon("upload", size=13, color="#FFFCF0"),
                         fg_color=theme.ACCENT,
                         hover_color=theme.ACCENT_HOVER,
                         text_color="#FFFCF0",
@@ -78,7 +80,8 @@ class _CatalogToolMixin:
                 )
                 if not self._busy:
                     self.install_btn.configure(
-                        text="↻ 重新下載 / 更新",
+                        text=" 重新下載 / 更新",
+                        image=icons.get_icon("refresh", size=13, color=theme.ACCENT),
                         fg_color=theme.ACCENT_SOFT,
                         hover_color=theme.NEUTRAL_BTN_HOVER,
                         text_color=theme.ACCENT,
@@ -89,7 +92,7 @@ class _CatalogToolMixin:
     def check_update_async(self) -> None:
         if self._busy:
             return
-        self.check_btn.configure(state="disabled", text="查詢中...")
+        self.check_btn.configure(state="disabled", text=" 查詢中...")
         self.status_label.configure(
             text=f"正在向 GitHub 查詢 {self.tool.repo} 最新版本...",
             text_color=theme.TEXT_SECONDARY,
@@ -107,7 +110,7 @@ class _CatalogToolMixin:
         threading.Thread(target=_worker, name=f"Check-{self.tool.id}", daemon=True).start()
 
     def _on_check_error(self, message: str) -> None:
-        self.check_btn.configure(state="normal", text="檢查版本")
+        self.check_btn.configure(state="normal", text=" 檢查版本")
         self.status_label.configure(text=f"查詢失敗：{message}", text_color=theme.DANGER)
 
     def start_install_if_idle(self) -> bool:
@@ -127,7 +130,8 @@ class _CatalogToolMixin:
         self._cancel_event.clear()
         self._set_progress(0.02)
         self.install_btn.configure(
-            text="✕ 取消下載",
+            text=" 取消下載",
+            image=icons.get_icon("x", size=13, color="#FFFCF0"),
             fg_color=theme.DANGER,
             hover_color=theme.DANGER_HOVER,
             text_color="#FFFCF0",
@@ -277,7 +281,7 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
     直接於單一 FlatFrame 以 Grid 佈局兩列，進度條與多套件切換選單僅於需要時延遲建立，降低畫布數量與切換耗時。
     """
 
-    _idle_install_text = "⬇ 下載安裝"
+    _idle_install_text = " 下載安裝"
 
     def __init__(
         self,
@@ -321,15 +325,18 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
         )
         self.select_check.grid(row=0, column=0, sticky="w", padx=(12, 4), pady=(10, 4))
 
+        vis = icons.get_game_visual(self.tool.game, self.tool.id)
         self.game_badge = theme.FlatLabel(
             self,
             text=f" {self.tool.game} ",
+            image=icons.get_game_icon(self.tool.game, self.tool.id, size=14),
+            compound="left",
             font=(theme.FONT_FAMILY, 10, "bold"),
-            fg_color=theme.ACCENT_SOFT,
-            text_color=theme.ACCENT,
+            fg_color=vis.soft_bg,
+            text_color=vis.accent,
             anchor="center",
-            padx=5,
-            pady=2,
+            padx=6,
+            pady=3,
         )
         self.game_badge.grid(row=0, column=1, sticky="w", padx=(0, 8), pady=(10, 4))
 
@@ -358,6 +365,8 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
         self.install_btn = theme.FlatButton(
             self,
             text=self._idle_install_text,
+            image=icons.get_icon("download", size=13, color="#FFFCF0"),
+            compound="left",
             font=(theme.FONT_FAMILY, 11, "bold"),
             fg_color=theme.ACCENT,
             hover_color=theme.ACCENT_HOVER,
@@ -386,7 +395,9 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
 
         self.check_btn = theme.FlatButton(
             sub_btns,
-            text="檢查版本",
+            text=" 檢查版本",
+            image=icons.get_icon("refresh", size=12, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 10),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
@@ -399,7 +410,9 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
 
         self.import_btn = theme.FlatButton(
             sub_btns,
-            text="收納本機",
+            text=" 收納本機",
+            image=icons.get_icon("upload", size=12, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 10),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
@@ -412,7 +425,9 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
 
         self.open_dir_btn = theme.FlatButton(
             sub_btns,
-            text="目錄",
+            text=" 目錄",
+            image=icons.get_icon("folder", size=12, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 10),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
@@ -425,7 +440,9 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
 
         theme.FlatButton(
             sub_btns,
-            text="GitHub ↗",
+            text="GitHub ",
+            image=icons.get_icon("external-link", size=12, color=theme.TEXT_SECONDARY),
+            compound="right",
             font=(theme.MONO_FONT_FAMILY, 10),
             fg_color=theme.BG_CARD_ALT,
             hover_color=theme.NEUTRAL_BTN_HOVER,
@@ -466,7 +483,12 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
     def apply_theme_colors(self) -> None:
         """免重建即時更新工具列強調色系。"""
         self.select_check.set_accent_color(theme.ACCENT)
-        self.game_badge.configure(fg_color=theme.ACCENT_SOFT, text_color=theme.ACCENT)
+        vis = icons.get_game_visual(self.tool.game, self.tool.id)
+        self.game_badge.configure(
+            image=icons.get_game_icon(self.tool.game, self.tool.id, size=14),
+            fg_color=vis.soft_bg,
+            text_color=vis.accent,
+        )
         if self.progress_bar is not None:
             self.progress_bar.configure(progress_color=theme.ACCENT)
         self.refresh_install_state()
@@ -475,7 +497,7 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
         self._release = release
         self._assets = assets
         self._asset_label_map = {a.display_label: a for a in assets}
-        self.check_btn.configure(state="normal", text="檢查版本")
+        self.check_btn.configure(state="normal", text=" 檢查版本")
         if assets:
             labels = [a.display_label for a in assets]
             self.asset_var.set(labels[0])

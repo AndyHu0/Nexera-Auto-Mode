@@ -1,4 +1,4 @@
-﻿"""Nexora V1.1.0 主視窗框架：統一圓角可收合窄圖示側欄、左下角設定入口、Flexoki 多色系與即時執行狀態同步。"""
+﻿"""Nexora V1.2.0-beta.1 主視窗框架：統一圓角可收合窄圖示側欄、線性圖示系統、左下角設定入口與 Flexoki 多色系同步。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from src.core.task_manager import TaskManager
 from src.core.tool_installer import ToolInstaller
 from src.models import AppSettings, LogEntry, UIEvent
 from src.storage import ConfigStorage
-from src.ui import theme
+from src.ui import icons, theme
 from src.ui.views.scheduler_view import SchedulerView
 from src.ui.views.settings_view import SettingsView
 from src.ui.views.workbench_view import WorkbenchView
@@ -25,7 +25,7 @@ from src.utils.win_admin import relaunch_as_admin
 logger = logging.getLogger(__name__)
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.1.0"
+APP_VERSION = "V1.2.0-beta.1"
 
 SIDEBAR_EXPANDED_WIDTH = 198
 SIDEBAR_COLLAPSED_WIDTH = 62
@@ -78,9 +78,9 @@ class App(ctk.CTk):
 
         self._nav_buttons: dict[str, ctk.CTkButton] = {}
         self._nav_meta: dict[str, tuple[str, str]] = {
-            "dashboard": ("⊞", "任務工作台"),
-            "scheduler": ("◷", "定時排程"),
-            "settings": ("⚙", "設定"),
+            "dashboard": ("grid", "任務工作台"),
+            "scheduler": ("clock", "定時排程"),
+            "settings": ("settings", "設定"),
         }
         self._views: dict[str, ctk.CTkFrame] = {}
         self.dashboard_view: Optional[WorkbenchView] = None
@@ -185,7 +185,8 @@ class App(ctk.CTk):
 
         self.sidebar_toggle_btn = ctk.CTkButton(
             self.top_bar,
-            text="☰",
+            text="",
+            image=icons.get_icon("menu", size=18, color=theme.TEXT_PRIMARY),
             width=40,
             height=38,
             corner_radius=8,
@@ -271,7 +272,9 @@ class App(ctk.CTk):
 
         theme.FlatLabel(
             self.status_card,
-            text=f"💻 {self.machine_profiles.machine_id}",
+            text=f" {self.machine_profiles.machine_id}",
+            image=icons.get_icon("home", size=12, color=theme.TEXT_MUTED),
+            compound="left",
             font=(theme.MONO_FONT_FAMILY, 10),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_MUTED,
@@ -439,19 +442,29 @@ class App(ctk.CTk):
             self.status_card.grid()
 
         for key, btn in self._nav_buttons.items():
-            icon, label = self._nav_meta[key]
+            icon_name, label = self._nav_meta[key]
+            is_active = key == self._active_tab
+            icon_img = icons.get_icon(
+                icon_name,
+                size=18,
+                color="#FFFCF0" if is_active else theme.TEXT_PRIMARY,
+            )
             if key != "settings":
                 btn.grid_configure(padx=nav_padx)
             if collapsed:
                 btn.configure(
-                    text=icon,
+                    text="",
+                    image=icon_img,
+                    compound="left",
                     anchor="center",
                     width=40,
                     font=(theme.FONT_FAMILY, 17),
                 )
             else:
                 btn.configure(
-                    text=f"  {icon}   {label}",
+                    text=f"  {label}",
+                    image=icon_img,
+                    compound="left",
                     anchor="w",
                     width=178,
                     font=(theme.FONT_FAMILY, 13, "bold"),
@@ -479,16 +492,20 @@ class App(ctk.CTk):
         self._active_tab = tab_key
 
         if prev_key is not None and prev_key in self._nav_buttons:
+            prev_icon_name = self._nav_meta[prev_key][0]
             self._nav_buttons[prev_key].configure(
                 fg_color=theme.BG_SIDEBAR,
                 hover_color=theme.NEUTRAL_BTN,
                 text_color=theme.TEXT_PRIMARY,
+                image=icons.get_icon(prev_icon_name, size=18, color=theme.TEXT_PRIMARY),
             )
         if tab_key in self._nav_buttons:
+            active_icon_name = self._nav_meta[tab_key][0]
             self._nav_buttons[tab_key].configure(
                 fg_color=theme.ACCENT,
                 hover_color=theme.ACCENT_HOVER,
                 text_color="#FFFCF0",
+                image=icons.get_icon(active_icon_name, size=18, color="#FFFCF0"),
             )
 
         if tab_key == "scheduler" and self.scheduler_view is not None:

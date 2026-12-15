@@ -7,7 +7,7 @@ from typing import Callable, Optional
 import customtkinter as ctk
 
 from src.models import WEEKDAY_LABELS, ScheduleRule, TaskConfig
-from src.ui import theme
+from src.ui import icons, theme
 
 
 class ScheduleDialog(ctk.CTkToplevel):
@@ -165,8 +165,10 @@ class ScheduleDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             add_bar,
-            text="＋ 加入順序清單",
-            width=116,
+            text="加入順序清單",
+            image=icons.get_icon("plus", size=13, color="#FFFCF0"),
+            compound="left",
+            width=122,
             command=self._add_selected_task,
             state="normal" if self.tasks else "disabled",
             font=(theme.FONT_FAMILY, 12, "bold"),
@@ -306,7 +308,8 @@ class ScheduleDialog(ctk.CTkToplevel):
 
             ctk.CTkButton(
                 row_frame,
-                text="▲",
+                text="",
+                image=icons.get_icon("arrow-up", size=13, color=theme.TEXT_PRIMARY),
                 width=30,
                 height=26,
                 command=lambda i=idx: self._move_task(i, -1),
@@ -318,7 +321,8 @@ class ScheduleDialog(ctk.CTkToplevel):
 
             ctk.CTkButton(
                 row_frame,
-                text="▼",
+                text="",
+                image=icons.get_icon("arrow-down", size=13, color=theme.TEXT_PRIMARY),
                 width=30,
                 height=26,
                 command=lambda i=idx: self._move_task(i, 1),
@@ -330,7 +334,8 @@ class ScheduleDialog(ctk.CTkToplevel):
 
             ctk.CTkButton(
                 row_frame,
-                text="✕",
+                text="",
+                image=icons.get_icon("x", size=13, color="#FFFCF0"),
                 width=30,
                 height=26,
                 command=lambda i=idx: self._remove_task(i),

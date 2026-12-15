@@ -12,7 +12,7 @@ from src.catalog import CATALOG_TOOLS
 from src.core.tool_installer import ToolInstaller
 from src.models import AppSettings
 from src.storage import ConfigStorage
-from src.ui import theme
+from src.ui import icons, theme
 from src.ui.components.settings_sections import add_divider, create_section_card
 from src.ui.views.tool_hub_view import CatalogToolRow
 from src.utils.win_admin import open_in_explorer
@@ -69,7 +69,9 @@ class ToolsSection:
 
         self.batch_install_btn = theme.FlatButton(
             left_group,
-            text="⬇ 批次安裝",
+            text=" 批次安裝",
+            image=icons.get_icon("download", size=13, color="#FFFCF0"),
+            compound="left",
             font=(theme.FONT_FAMILY, 11, "bold"),
             fg_color=theme.ACCENT,
             hover_color=theme.ACCENT_HOVER,
@@ -82,7 +84,9 @@ class ToolsSection:
 
         self.check_updates_btn = theme.FlatButton(
             left_group,
-            text="🔄 檢查更新",
+            text=" 檢查更新",
+            image=icons.get_icon("refresh", size=13, color=theme.ACCENT),
+            compound="left",
             font=(theme.FONT_FAMILY, 11, "bold"),
             fg_color=theme.ACCENT_SOFT,
             hover_color=theme.NEUTRAL_BTN_HOVER,
@@ -100,7 +104,9 @@ class ToolsSection:
 
         theme.FlatButton(
             right_group,
-            text="📦 收納本機",
+            text=" 收納本機",
+            image=icons.get_icon("upload", size=13, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
@@ -112,7 +118,9 @@ class ToolsSection:
 
         theme.FlatButton(
             right_group,
-            text="📂 tools/",
+            text=" tools/",
+            image=icons.get_icon("folder", size=13, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
@@ -189,6 +197,7 @@ class ToolsSection:
     def apply_theme_colors(self) -> None:
         self.batch_install_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER, text_color="#FFFCF0")
         self.check_updates_btn.configure(
+            image=icons.get_icon("refresh", size=13, color=theme.ACCENT),
             fg_color=theme.ACCENT_SOFT,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.ACCENT,
@@ -201,7 +210,7 @@ class ToolsSection:
         if not self.batch_install_btn.winfo_exists():
             return
         count = sum(1 for r in self.tool_rows if bool(r.select_var.get()))
-        self.batch_install_btn.configure(text=f"⬇ 批次安裝 ({count})" if count > 0 else "⬇ 批次安裝")
+        self.batch_install_btn.configure(text=f" 批次安裝 ({count})" if count > 0 else " 批次安裝")
 
     def _save_proxy(self) -> None:
         self._settings.github_proxy = self.get_proxy()

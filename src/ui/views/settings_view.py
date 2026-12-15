@@ -14,7 +14,7 @@ import customtkinter as ctk
 from src.core.tool_installer import ToolInstaller
 from src.models import AppSettings
 from src.storage import ConfigStorage
-from src.ui import theme
+from src.ui import icons, theme
 from src.ui.components.settings_sections import (
     AppearanceSection,
     NotificationSection,
@@ -101,7 +101,9 @@ class SettingsView(ctk.CTkFrame):
 
         self.save_btn = ctk.CTkButton(
             header,
-            text="💾 儲存設定",
+            text="儲存設定",
+            image=icons.get_icon("save", size=14, color="#FFFCF0"),
+            compound="left",
             width=118,
             height=34,
             font=(theme.FONT_FAMILY, 12, "bold"),

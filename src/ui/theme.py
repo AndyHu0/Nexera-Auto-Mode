@@ -612,6 +612,8 @@ class FlatLabel(tkinter.Label):
         wraplength: int = 0,
         padx: int = 0,
         pady: int = 0,
+        image: Any = None,
+        compound: str = "left",
         **kwargs: Any,
     ) -> None:
         from customtkinter.windows.widgets.appearance_mode import AppearanceModeTracker
@@ -623,6 +625,9 @@ class FlatLabel(tkinter.Label):
         self._wraplength: int = int(wraplength)
         self._text_color: ColorType = text_color
         self._fg_color: ColorType = self._detect_fg(master, fg_color)
+        self._ctk_image: Any = image
+        self._compound: str = compound
+        self._tk_photo: Any = None
 
         tk_kwargs: dict[str, Any] = {
             "text": text,
@@ -639,8 +644,24 @@ class FlatLabel(tkinter.Label):
         }
         tk_kwargs.update(kwargs)
         tkinter.Label.__init__(self, master, **tk_kwargs)
+        if self._ctk_image is not None:
+            self._apply_image()
         AppearanceModeTracker.add(self._set_appearance_mode, self)
         ScalingTracker.add_widget(self._set_scaling, self)
+
+    def _apply_image(self) -> None:
+        if not self.winfo_exists():
+            return
+        if self._ctk_image is None:
+            self._tk_photo = None
+            tkinter.Label.configure(self, image="")
+            return
+        mode_str = "dark" if self._appearance_mode == 1 else "light"
+        if hasattr(self._ctk_image, "create_scaled_photo_image"):
+            self._tk_photo = self._ctk_image.create_scaled_photo_image(self._widget_scaling, mode_str)
+        else:
+            self._tk_photo = self._ctk_image
+        tkinter.Label.configure(self, image=self._tk_photo, compound=self._compound)
 
     @staticmethod
     def _detect_fg(master: Any, fg_color: Optional[ColorType]) -> ColorType:
@@ -679,6 +700,8 @@ class FlatLabel(tkinter.Label):
             bg=self._resolve_color(self._fg_color),
             fg=self._resolve_color(self._text_color),
         )
+        if self._ctk_image is not None:
+            self._apply_image()
 
     def _set_scaling(self, new_widget_scaling: float, _new_window_scaling: float) -> None:
         self._widget_scaling = new_widget_scaling
@@ -689,8 +712,17 @@ class FlatLabel(tkinter.Label):
             font=self._scale_font(self._font_spec),
             wraplength=self._scale_px(self._wraplength) if self._wraplength > 0 else 0,
         )
+        if self._ctk_image is not None:
+            self._apply_image()
 
     def configure(self, cnf: Optional[dict[str, Any]] = None, **kwargs: Any) -> Any:
+        image_dirty = False
+        if "image" in kwargs:
+            self._ctk_image = kwargs.pop("image")
+            image_dirty = True
+        if "compound" in kwargs:
+            self._compound = str(kwargs.pop("compound"))
+            image_dirty = True
         if "fg_color" in kwargs:
             fg_val = kwargs.pop("fg_color")
             if fg_val is not None and fg_val != "transparent":
@@ -705,9 +737,10 @@ class FlatLabel(tkinter.Label):
         if "wraplength" in kwargs:
             self._wraplength = int(kwargs.pop("wraplength"))
             kwargs["wraplength"] = self._scale_px(self._wraplength) if self._wraplength > 0 else 0
-        if cnf or kwargs:
-            return tkinter.Label.configure(self, cnf, **kwargs)
-        return None
+        res = tkinter.Label.configure(self, cnf, **kwargs) if (cnf or kwargs) else None
+        if image_dirty:
+            self._apply_image()
+        return res
 
     def cget(self, key: str) -> Any:
         if key == "fg_color":
@@ -824,6 +857,8 @@ class FlatButton(FlatLabel):
     def _set_appearance_mode(self, mode_string: str) -> None:
         self._appearance_mode = 1 if mode_string.lower() == "dark" else 0
         self._apply_button_visual()
+        if self._ctk_image is not None:
+            self._apply_image()
 
     def configure(self, cnf: Optional[dict[str, Any]] = None, **kwargs: Any) -> Any:
         visual_dirty = False

@@ -6,7 +6,7 @@ from typing import Callable, Optional
 import customtkinter as ctk
 
 from src.models import LogEntry, LogLevel
-from src.ui import theme
+from src.ui import icons, theme
 
 MAX_DISPLAYED_LOG_LINES = 5000
 
@@ -56,7 +56,9 @@ class LogPanel(ctk.CTkFrame):
 
         theme.FlatButton(
             head,
-            text="複製",
+            text=" 複製",
+            image=icons.get_icon("copy", size=13, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
@@ -68,7 +70,9 @@ class LogPanel(ctk.CTkFrame):
 
         theme.FlatButton(
             head,
-            text="清除",
+            text=" 清除",
+            image=icons.get_icon("trash", size=13, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
@@ -80,7 +84,9 @@ class LogPanel(ctk.CTkFrame):
 
         theme.FlatButton(
             head,
-            text="匯出",
+            text=" 匯出",
+            image=icons.get_icon("download", size=13, color=theme.TEXT_PRIMARY),
+            compound="left",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,

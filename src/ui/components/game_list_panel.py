@@ -6,7 +6,7 @@ from typing import Callable, Optional
 import customtkinter as ctk
 
 from src.models import TaskConfig, TaskStatus
-from src.ui import theme
+from src.ui import icons, theme
 
 
 class GameListRow(ctk.CTkFrame):
@@ -36,29 +36,32 @@ class GameListRow(ctk.CTkFrame):
 
         self.grid_columnconfigure(1, weight=1)
 
-        self.dot = theme.FlatLabel(
+        vis = icons.get_game_visual(task.game, task.catalog_id)
+        self.game_icon_lbl = ctk.CTkLabel(
             self,
-            text="●",
-            font=(theme.FONT_FAMILY, 12),
-            fg_color=row_bg,
-            text_color=theme.STATUS_COLORS.get(status, "#6B7280"),
-            anchor="center",
+            text="",
+            image=icons.get_game_icon(task.game, task.catalog_id, size=16),
+            width=26,
+            height=26,
+            corner_radius=7,
+            bg_color=row_bg,
+            fg_color=vis.soft_bg,
             cursor="hand2",
         )
-        self.dot.grid(row=0, column=0, rowspan=2, padx=(8, 6), pady=7)
+        self.game_icon_lbl.grid(row=0, column=0, rowspan=2, padx=(8, 8), pady=7)
 
         self.game_lbl = theme.FlatLabel(
             self,
-            text=theme.truncate_display_width(task.game, 20),
+            text=theme.truncate_display_width(task.game, 18),
             font=(theme.FONT_FAMILY, 12, "bold"),
             fg_color=row_bg,
             text_color=theme.TEXT_PRIMARY,
             anchor="w",
             cursor="hand2",
         )
-        self.game_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=(6, 0))
+        self.game_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 4), pady=(6, 0))
 
-        short_name = theme.truncate_display_width(task.name, 18)
+        short_name = theme.truncate_display_width(task.name, 16)
         self.sub_lbl = theme.FlatLabel(
             self,
             text=f"{short_name} · {status.label}",
@@ -68,14 +71,25 @@ class GameListRow(ctk.CTkFrame):
             anchor="w",
             cursor="hand2",
         )
-        self.sub_lbl.grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=(1, 6))
+        self.sub_lbl.grid(row=1, column=1, sticky="ew", padx=(0, 4), pady=(1, 6))
+
+        self.dot = theme.FlatLabel(
+            self,
+            text="●",
+            font=(theme.FONT_FAMILY, 10),
+            fg_color=row_bg,
+            text_color=theme.STATUS_COLORS.get(status, "#6B7280"),
+            anchor="center",
+            cursor="hand2",
+        )
+        self.dot.grid(row=0, column=2, rowspan=2, padx=(2, 8), pady=7)
 
         self.configure(cursor="hand2")
-        for widget in (self, self.dot, self.game_lbl, self.sub_lbl):
+        for widget in (self, self.game_icon_lbl, self.dot, self.game_lbl, self.sub_lbl):
             widget.bind("<Button-1>", self._handle_click)
             widget.bind("<Enter>", self._on_enter)
             widget.bind("<Leave>", self._on_leave)
-        for widget in (self, self.game_lbl, self.sub_lbl):
+        for widget in (self, self.game_icon_lbl, self.game_lbl, self.sub_lbl):
             theme.attach_tooltip(
                 widget,
                 lambda: f"[{self.task.game}] {self.task.name} · {self._status.label}",
@@ -97,6 +111,7 @@ class GameListRow(ctk.CTkFrame):
             border_width=1 if self._selected else 0,
             border_color=theme.ACCENT if self._selected else theme.BORDER_CARD,
         )
+        self.game_icon_lbl.configure(bg_color=row_bg)
         self.dot.configure(fg_color=row_bg)
         self.game_lbl.configure(fg_color=row_bg)
         self.sub_lbl.configure(fg_color=row_bg)
@@ -119,14 +134,19 @@ class GameListRow(ctk.CTkFrame):
 
     def update_task(self, task: TaskConfig, status: TaskStatus) -> None:
         self.task = task
-        self.game_lbl.configure(text=theme.truncate_display_width(task.game, 20))
+        vis = icons.get_game_visual(task.game, task.catalog_id)
+        self.game_icon_lbl.configure(
+            image=icons.get_game_icon(task.game, task.catalog_id, size=16),
+            fg_color=vis.soft_bg,
+        )
+        self.game_lbl.configure(text=theme.truncate_display_width(task.game, 18))
         self.update_status(status)
 
     def update_status(self, status: TaskStatus) -> None:
         self._status = status
         color = theme.STATUS_COLORS.get(status, "#6B7280")
         self.dot.configure(text_color=color)
-        short_name = theme.truncate_display_width(self.task.name, 18)
+        short_name = theme.truncate_display_width(self.task.name, 16)
         self.sub_lbl.configure(text=f"{short_name} · {status.label}")
 
 
@@ -184,13 +204,14 @@ class GameListPanel(ctk.CTkFrame):
 
         self.move_up_btn = theme.FlatButton(
             head_btns,
-            text="▲",
+            text="",
+            image=icons.get_icon("arrow-up", size=13, color=theme.TEXT_PRIMARY),
             font=(theme.FONT_FAMILY, 10),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
             padx=5,
-            pady=2,
+            pady=4,
             state="disabled",
             command=lambda: self._on_move(-1) if self._on_move else None,
         )
@@ -199,13 +220,14 @@ class GameListPanel(ctk.CTkFrame):
 
         self.move_down_btn = theme.FlatButton(
             head_btns,
-            text="▼",
+            text="",
+            image=icons.get_icon("arrow-down", size=13, color=theme.TEXT_PRIMARY),
             font=(theme.FONT_FAMILY, 10),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
             padx=5,
-            pady=2,
+            pady=4,
             state="disabled",
             command=lambda: self._on_move(1) if self._on_move else None,
         )
@@ -214,13 +236,14 @@ class GameListPanel(ctk.CTkFrame):
 
         self.add_btn = theme.FlatButton(
             head_btns,
-            text="＋",
+            text="",
+            image=icons.get_icon("plus", size=13, color=theme.TEXT_PRIMARY),
             font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
-            padx=7,
-            pady=1,
+            padx=5,
+            pady=4,
             command=on_add,
         )
         self.add_btn.pack(side="left")
@@ -262,7 +285,9 @@ class GameListPanel(ctk.CTkFrame):
 
         self.detect_btn = ctk.CTkButton(
             foot,
-            text="🔍 偵測本機遊戲路徑",
+            text="偵測本機遊戲路徑",
+            image=icons.get_icon("search", size=14, color=theme.TEXT_PRIMARY),
+            compound="left",
             height=30,
             font=(theme.FONT_FAMILY, 11),
             bg_color=theme.BG_CARD,
@@ -275,7 +300,9 @@ class GameListPanel(ctk.CTkFrame):
 
         self.run_all_btn = ctk.CTkButton(
             foot,
-            text="▶ 全部依序啟動每日",
+            text="全部依序啟動每日",
+            image=icons.get_icon("play", size=14, color="#FFFCF0"),
+            compound="left",
             height=34,
             font=(theme.FONT_FAMILY, 12, "bold"),
             bg_color=theme.BG_CARD,
@@ -287,7 +314,9 @@ class GameListPanel(ctk.CTkFrame):
 
         self.stop_all_btn = ctk.CTkButton(
             foot,
-            text="■ 全部停止",
+            text="全部停止",
+            image=icons.get_icon("stop", size=14, color=theme.DANGER),
+            compound="left",
             height=30,
             font=(theme.FONT_FAMILY, 12),
             bg_color=theme.BG_CARD,
@@ -439,7 +468,11 @@ class GameListPanel(ctk.CTkFrame):
             self.queue_banner.configure(text=f"⏳ 冷卻倒數 {sec}s · 待執行 {queue_count} 項")
             self.queue_banner.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 4))
         elif queue_count > 0:
-            self.queue_banner.configure(text=f"📋 佇列排隊中：{queue_count} 項待執行")
+            self.queue_banner.configure(
+                text=f" 佇列排隊中：{queue_count} 項待執行",
+                image=icons.get_icon("clock", size=12, color=theme.ACCENT),
+                compound="left",
+            )
             self.queue_banner.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 4))
         else:
             self.queue_banner.grid_remove()
@@ -456,7 +489,7 @@ class GameListPanel(ctk.CTkFrame):
     def set_detecting(self, detecting: bool) -> None:
         self.detect_btn.configure(
             state="disabled" if detecting else "normal",
-            text="🔍 掃描本機硬碟中..." if detecting else "🔍 偵測本機遊戲路徑",
+            text="掃描本機硬碟中..." if detecting else "偵測本機遊戲路徑",
         )
 
     def apply_theme_colors(self, selected_task_id: Optional[str]) -> None:

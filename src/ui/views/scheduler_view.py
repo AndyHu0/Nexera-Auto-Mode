@@ -11,7 +11,7 @@ import customtkinter as ctk
 from src.core.scheduler import SchedulerEngine, compute_next_run
 from src.core.task_manager import TaskManager
 from src.models import ScheduleRule
-from src.ui import theme
+from src.ui import icons, theme
 from src.ui.dialogs.schedule_dialog import ScheduleDialog
 
 
@@ -69,7 +69,9 @@ class SchedulerView(ctk.CTkFrame):
 
         self.add_btn = ctk.CTkButton(
             header,
-            text="＋ 新增排程",
+            text="新增排程",
+            image=icons.get_icon("plus", size=14, color="#FFFCF0"),
+            compound="left",
             width=116,
             height=34,
             font=(theme.FONT_FAMILY, 12, "bold"),
@@ -225,9 +227,11 @@ class SchedulerView(ctk.CTkFrame):
             ).pack(pady=(0, 18))
             self._empty_add_btn = ctk.CTkButton(
                 empty,
-                text="＋ 建立第一個定時排程",
+                text="建立第一個定時排程",
+                image=icons.get_icon("plus", size=14, color="#FFFCF0"),
+                compound="left",
                 height=36,
-                width=190,
+                width=196,
                 font=(theme.FONT_FAMILY, 13, "bold"),
                 fg_color=theme.ACCENT,
                 hover_color=theme.ACCENT_HOVER,
@@ -321,15 +325,17 @@ class SchedulerView(ctk.CTkFrame):
 
             warn_text = ""
             if not rule.task_ids:
-                warn_text = "⚠️ 此排程尚未綁定任何任務"
+                warn_text = " 此排程尚未綁定任何任務"
             elif missing_tasks or missing_exes:
-                warn_text = "⚠️ 部分綁定工具尚未安裝或找不到執行檔路徑，觸發時可能略過或失敗"
+                warn_text = " 部分綁定工具尚未安裝或找不到執行檔路徑，觸發時可能略過或失敗"
 
             next_row = 2
             if warn_text:
                 theme.FlatLabel(
                     card,
                     text=warn_text,
+                    image=icons.get_icon("warning", size=14, color=theme.WARNING),
+                    compound="left",
                     font=(theme.FONT_FAMILY, 11),
                     fg_color=theme.BG_CARD,
                     text_color=theme.WARNING,
@@ -367,8 +373,10 @@ class SchedulerView(ctk.CTkFrame):
 
             run_btn = ctk.CTkButton(
                 actions,
-                text="▶ 立即測試",
-                width=90,
+                text="立即測試",
+                image=icons.get_icon("play", size=13, color="#FFFCF0"),
+                compound="left",
+                width=96,
                 height=30,
                 font=(theme.FONT_FAMILY, 12, "bold"),
                 bg_color=theme.BG_CARD,
@@ -383,7 +391,9 @@ class SchedulerView(ctk.CTkFrame):
             ctk.CTkButton(
                 actions,
                 text="編輯",
-                width=60,
+                image=icons.get_icon("edit", size=13, color=theme.TEXT_PRIMARY),
+                compound="left",
+                width=68,
                 height=30,
                 font=(theme.FONT_FAMILY, 12),
                 bg_color=theme.BG_CARD,
@@ -396,7 +406,9 @@ class SchedulerView(ctk.CTkFrame):
             ctk.CTkButton(
                 actions,
                 text="刪除",
-                width=60,
+                image=icons.get_icon("trash", size=13, color=theme.DANGER),
+                compound="left",
+                width=68,
                 height=30,
                 font=(theme.FONT_FAMILY, 12),
                 bg_color=theme.BG_CARD,
