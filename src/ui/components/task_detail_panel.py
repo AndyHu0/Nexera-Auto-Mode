@@ -94,7 +94,7 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         theme.FlatLabel(
             body,
-            text="項目操作",
+            text="快速操作",
             font=(theme.FONT_FAMILY, 12, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
@@ -177,7 +177,7 @@ class TaskDetailPanel(ctk.CTkFrame):
         self.mode_menu.grid(row=0, column=1, sticky="ew")
         self.mode_row.grid_remove()
 
-        # 操作卡片 2：開啟頁面設定
+        # 操作卡片 2：原工具介面
         gui_card = ctk.CTkFrame(
             body,
             fg_color=theme.BG_MAIN,
@@ -190,7 +190,7 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         theme.FlatLabel(
             gui_card,
-            text="開啟頁面設定",
+            text="原工具介面",
             font=(theme.FONT_FAMILY, 15, "bold"),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_PRIMARY,
@@ -199,7 +199,7 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         self.gui_cmd_lbl = theme.FlatLabel(
             gui_card,
-            text="開啟原開源工具主介面以調整細項設定",
+            text="啟動原工具視窗調整細項參數",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_SECONDARY,
@@ -211,10 +211,10 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         self.gui_btn = ctk.CTkButton(
             gui_card,
-            text="開啟設定",
+            text="開啟設定介面",
             image=icons.get_icon("settings", size=14, color=theme.ACCENT),
             compound="left",
-            width=112,
+            width=120,
             height=36,
             corner_radius=8,
             font=(theme.FONT_FAMILY, 12, "bold"),
@@ -227,10 +227,10 @@ class TaskDetailPanel(ctk.CTkFrame):
         )
         self.gui_btn.grid(row=0, column=1, rowspan=2, padx=(6, 12), pady=12)
 
-        # 項目資訊摘要卡片
+        # 工具資訊摘要卡片
         theme.FlatLabel(
             body,
-            text="項目資訊",
+            text="工具資訊",
             font=(theme.FONT_FAMILY, 12, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
@@ -315,7 +315,7 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         self.foot_hint_lbl = theme.FlatLabel(
             foot,
-            text="隨身相對路徑 · 跨機自動記憶",
+            text="",
             font=(theme.FONT_FAMILY, 10),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_MUTED,
@@ -404,13 +404,13 @@ class TaskDetailPanel(ctk.CTkFrame):
     def format_meta_text(task: TaskConfig, last_exit_code: Optional[int] = None) -> str:
         parts: list[str] = []
         if task.run_as_admin:
-            parts.append("🛡️ 管理員")
-        wd = f"Watchdog {task.timeout_minutes} 分鐘" if task.timeout_minutes > 0 else "Watchdog 不限時"
+            parts.append("管理員權限")
+        wd = f"超時上限 {task.timeout_minutes} 分鐘" if task.timeout_minutes > 0 else "不限時"
         parts.append(wd)
         if task.last_run_at:
             code = last_exit_code if last_exit_code is not None else task.last_exit_code
-            code_note = f" (碼 {code})" if code is not None else ""
-            parts.append(f"上次：{task.last_run_at}{code_note}")
+            code_note = f"（退出碼 {code}）" if code is not None else ""
+            parts.append(f"上次執行：{task.last_run_at}{code_note}")
         else:
             parts.append("尚未執行過")
         return "  ·  ".join(parts)
@@ -487,7 +487,9 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         self.info_path_lbl.configure(text=task.executable_path or "-")
         self.info_meta_lbl.configure(text=self.format_meta_text(task))
-        self.info_notes_lbl.configure(text=task.notes.strip() if task.notes.strip() else "無額外備註")
+        self.info_notes_lbl.configure(text=task.notes.strip() if task.notes.strip() else "無備註")
+        is_portable = bool(task.executable_path) and not Path(task.executable_path).is_absolute()
+        self.foot_hint_lbl.configure(text="可攜式路徑" if is_portable else "")
 
         self.update_status(task, status or TaskStatus.IDLE)
 

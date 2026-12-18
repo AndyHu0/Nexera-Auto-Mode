@@ -98,7 +98,7 @@ class LogPanel(ctk.CTkFrame):
 
         self.filter_seg = ctk.CTkSegmentedButton(
             self,
-            values=["全部", "警+錯", "僅錯"],
+            values=["全部", "警告與錯誤", "僅錯誤"],
             variable=self.level_filter_var,
             height=26,
             font=(theme.FONT_FAMILY, 11),
@@ -148,9 +148,9 @@ class LogPanel(ctk.CTkFrame):
 
         self.autoscroll_check = ctk.CTkCheckBox(
             foot,
-            text="滾動",
+            text="自動捲動",
             variable=self.autoscroll_var,
-            width=48,
+            width=72,
             checkbox_width=15,
             checkbox_height=15,
             font=(theme.FONT_FAMILY, 10),
@@ -173,9 +173,9 @@ class LogPanel(ctk.CTkFrame):
 
     def _matches_filter(self, entry: LogEntry) -> bool:
         mode = self.level_filter_var.get()
-        if mode == "僅錯" and entry.level != LogLevel.ERROR:
+        if mode in {"僅錯誤", "僅錯"} and entry.level != LogLevel.ERROR:
             return False
-        if mode == "警+錯" and entry.level not in {LogLevel.WARNING, LogLevel.ERROR}:
+        if mode in {"警告與錯誤", "警+錯"} and entry.level not in {LogLevel.WARNING, LogLevel.ERROR}:
             return False
         keyword = self.log_search_var.get().strip().lower()
         if keyword and keyword not in entry.message.lower():

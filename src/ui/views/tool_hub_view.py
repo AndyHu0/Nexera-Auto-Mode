@@ -188,7 +188,7 @@ class _CatalogToolMixin:
         self.check_btn.configure(state="normal")
         self._set_progress(1.0)
         self.status_label.configure(
-            text=f"已完成安裝 {version}！已自動建立「{task_name}」（可攜式相對路徑）。",
+            text=f"已安裝 {version}，並加入「{task_name}」至工作台。",
             text_color=theme.SUCCESS,
         )
         self.refresh_install_state()
@@ -410,7 +410,7 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
 
         self.import_btn = theme.FlatButton(
             sub_btns,
-            text=" 收納本機",
+            text=" 匯入本機",
             image=icons.get_icon("upload", size=12, color=theme.TEXT_PRIMARY),
             compound="left",
             font=(theme.FONT_FAMILY, 10),

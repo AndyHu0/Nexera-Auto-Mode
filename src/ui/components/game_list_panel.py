@@ -206,7 +206,7 @@ class GameListPanel(ctk.CTkFrame):
 
         self.title_lbl = theme.FlatLabel(
             head,
-            text="遊戲實例清單",
+            text="遊戲清單",
             font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_PRIMARY,
@@ -299,7 +299,7 @@ class GameListPanel(ctk.CTkFrame):
 
         self.detect_btn = ctk.CTkButton(
             foot,
-            text="偵測本機遊戲路徑",
+            text="自動偵測遊戲",
             image=icons.get_icon("search", size=14, color=theme.TEXT_PRIMARY),
             compound="left",
             height=30,
@@ -314,7 +314,7 @@ class GameListPanel(ctk.CTkFrame):
 
         self.run_all_btn = ctk.CTkButton(
             foot,
-            text="全部依序啟動每日",
+            text="全部依序執行",
             image=icons.get_icon("play", size=14, color="#FFFCF0"),
             compound="left",
             height=34,
@@ -412,7 +412,7 @@ class GameListPanel(ctk.CTkFrame):
         """依 task.id 差異更新列表，保留既有列元件與捲動位置。"""
         self._ordered_tasks = list(tasks)
         self._selected_task_id = selected_task_id
-        self.title_lbl.configure(text=f"遊戲實例清單 ({len(tasks)})" if tasks else "遊戲實例清單")
+        self.title_lbl.configure(text=f"遊戲清單 ({len(tasks)})" if tasks else "遊戲清單")
 
         if not tasks:
             self._clear_no_match()
@@ -504,7 +504,7 @@ class GameListPanel(ctk.CTkFrame):
     def set_detecting(self, detecting: bool) -> None:
         self.detect_btn.configure(
             state="disabled" if detecting else "normal",
-            text="掃描本機硬碟中..." if detecting else "偵測本機遊戲路徑",
+            text="偵測中..." if detecting else "自動偵測遊戲",
         )
 
     def apply_theme_colors(self, selected_task_id: Optional[str]) -> None:

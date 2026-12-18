@@ -196,18 +196,18 @@ class TaskDialog(ctk.CTkToplevel):
         self.py_btn.grid(row=row, column=2, padx=(0, 14), pady=8)
         row += 1
 
-        # 外部日誌檔追蹤
-        self._add_label(form, row, "外部日誌檔追蹤")
+        # 日誌檔路徑
+        self._add_label(form, row, "日誌檔路徑")
         self.log_pattern_entry = ctk.CTkEntry(
             form,
-            placeholder_text="選填，支援相對路徑與萬用字元，如 logs/*.log 或 debug/gui.log",
+            placeholder_text="選填，例如 logs/*.log 或 debug/gui.log",
             font=(theme.MONO_FONT_FAMILY, 12),
         )
         self.log_pattern_entry.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(8, 14), pady=8)
         row += 1
 
-        # Watchdog 超時上限
-        self._add_label(form, row, "Watchdog 超時 (分)")
+        # 超時上限
+        self._add_label(form, row, "超時上限 (分鐘)")
         self.timeout_entry = ctk.CTkEntry(
             form,
             placeholder_text="預設 40 分鐘（填 0 表示不限時）",
@@ -217,8 +217,8 @@ class TaskDialog(ctk.CTkToplevel):
         self.timeout_entry.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(8, 14), pady=8)
         row += 1
 
-        # 結束後殘留進程清理
-        self._add_label(form, row, "結束後清理進程")
+        # 結束後關閉程式
+        self._add_label(form, row, "結束後關閉程式")
         self.post_kill_entry = ctk.CTkEntry(
             form,
             placeholder_text="選填，逗號分隔（如 YuanShen.exe, StarRail.exe）",

@@ -43,7 +43,7 @@ class ToolsSection:
         card = create_section_card(
             parent,
             section_idx,
-            f"開源工具下載與更新（{len(CATALOG_TOOLS)} 項 · tools\\）",
+            f"開源工具（{len(CATALOG_TOOLS)} 項）",
         )
         self.card = card
 
@@ -104,7 +104,7 @@ class ToolsSection:
 
         theme.FlatButton(
             right_group,
-            text=" 收納本機",
+            text=" 匯入本機工具",
             image=icons.get_icon("upload", size=13, color=theme.TEXT_PRIMARY),
             compound="left",
             font=(theme.FONT_FAMILY, 11),
@@ -118,7 +118,7 @@ class ToolsSection:
 
         theme.FlatButton(
             right_group,
-            text=" tools/",
+            text=" 開啟資料夾",
             image=icons.get_icon("folder", size=13, color=theme.TEXT_PRIMARY),
             compound="left",
             font=(theme.FONT_FAMILY, 11),

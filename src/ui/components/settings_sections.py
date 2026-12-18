@@ -122,7 +122,7 @@ class AppearanceSection:
             card,
             row=0,
             title="深色模式",
-            subtitle="切換 Flexoki 溫潤深墨暗底（Dark Ink）與護眼暖紙亮底（Light Paper）；即時日誌區維持深墨終端底色以確保高對比",
+            subtitle="切換深色與淺色介面；日誌區固定深底方便閱讀",
             control_builder=_build_dark_switch,
             subtitle_labels=subtitle_labels,
         )
@@ -130,7 +130,7 @@ class AppearanceSection:
 
         theme.FlatLabel(
             card,
-            text="Flexoki 強調色系",
+            text="主題強調色",
             font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_PRIMARY,
@@ -139,7 +139,7 @@ class AppearanceSection:
 
         palette_sub = theme.FlatLabel(
             card,
-            text="8 組低飽和語意色系，點擊立即套用全程式免重啟（搭配深／淺模式共 16 種組合）",
+            text="點擊立即套用，不需重啟程式",
             font=(theme.FONT_FAMILY, 11),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
@@ -221,14 +221,14 @@ class ProtectionSection:
             add_list_row(
                 card,
                 row=0,
-                title="🛡️ 系統管理員模式",
-                subtitle="可完整擷取提權工具日誌（已啟用 UAC 強制系統管理員開啟）",
+                title="系統管理員模式",
+                subtitle="可正常擷取管理員權限工具的日誌與強制中止進程",
                 title_color=theme.SUCCESS,
                 subtitle_labels=subtitle_labels,
                 control_builder=lambda box: theme.FlatLabel(
                     box,
-                    text="Admin Active",
-                    font=(theme.MONO_FONT_FAMILY, 11, "bold"),
+                    text="已啟用",
+                    font=(theme.FONT_FAMILY, 11, "bold"),
                     fg_color=theme.BG_CARD_ALT,
                     text_color=theme.SUCCESS,
                     anchor="center",
@@ -240,8 +240,8 @@ class ProtectionSection:
             add_list_row(
                 card,
                 row=0,
-                title="⚠️ 一般權限模式",
-                subtitle="提權遊戲自動化工具需要系統管理員權限才能完整擷取日誌",
+                title="一般權限模式",
+                subtitle="部分遊戲工具需要系統管理員權限，請重啟以完整擷取日誌",
                 title_color=theme.WARNING,
                 subtitle_labels=subtitle_labels,
                 control_builder=lambda box: theme.FlatButton(
@@ -303,12 +303,12 @@ class ProtectionSection:
         add_list_row(
             card,
             row=6,
-            title="隨身本機識別",
-            subtitle="不同電腦將依電腦名稱各自記憶本機遊戲安裝路徑，隨身碟帶著走不互蓋",
+            title="本機裝置名稱",
+            subtitle="依電腦名稱分開記錄遊戲路徑，換電腦使用不會互蓋",
             subtitle_labels=subtitle_labels,
             control_builder=lambda box: theme.FlatLabel(
                 box,
-                text=f"💻 {machine_id or 'LOCAL'}",
+                text=machine_id or "LOCAL",
                 font=(theme.MONO_FONT_FAMILY, 11, "bold"),
                 fg_color=theme.BG_CARD_ALT,
                 text_color=theme.TEXT_PRIMARY,

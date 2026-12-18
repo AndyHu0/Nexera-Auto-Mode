@@ -327,7 +327,7 @@ class SchedulerView(ctk.CTkFrame):
             if not rule.task_ids:
                 warn_text = " 此排程尚未綁定任何任務"
             elif missing_tasks or missing_exes:
-                warn_text = " 部分綁定工具尚未安裝或找不到執行檔路徑，觸發時可能略過或失敗"
+                warn_text = " 部分工具找不到執行檔，請至設定頁下載或重新指定路徑"
 
             next_row = 2
             if warn_text:
@@ -373,7 +373,7 @@ class SchedulerView(ctk.CTkFrame):
 
             run_btn = ctk.CTkButton(
                 actions,
-                text="立即測試",
+                text="立即執行",
                 image=icons.get_icon("play", size=13, color="#FFFCF0"),
                 compound="left",
                 width=96,

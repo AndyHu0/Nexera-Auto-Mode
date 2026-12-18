@@ -1,4 +1,4 @@
-﻿"""Nexora V1.2.0-beta.2 主視窗框架：統一圓角可收合窄圖示側欄、官方遊戲應用程式圖示、線性介面圖示與 Flexoki 多色系同步。"""
+﻿"""Nexora V1.2.0-beta.3 主視窗框架：統一圓角可收合窄圖示側欄、官方遊戲應用程式圖示、線性介面圖示與 Flexoki 多色系同步。"""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from src.utils.win_admin import relaunch_as_admin
 logger = logging.getLogger(__name__)
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.2.0-beta.2"
+APP_VERSION = "V1.2.0-beta.3"
 
 SIDEBAR_EXPANDED_WIDTH = 198
 SIDEBAR_COLLAPSED_WIDTH = 62

@@ -79,7 +79,7 @@ class SettingsView(ctk.CTkFrame):
 
         self.header_sub_lbl = theme.FlatLabel(
             header,
-            text="分區管理外觀配色、開源工具中心與通知推播；修改後自動儲存",
+            text="變更會自動儲存，也可按右側立即存檔",
             font=(theme.FONT_FAMILY, 12),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_SECONDARY,
