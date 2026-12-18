@@ -205,6 +205,18 @@ class TestUISmoke(unittest.TestCase):
                 self.assertEqual(snap["queue_ids"], [])
                 app.dashboard_view.tick_runtime_ui()
 
+                # 驗證日誌可開關收合、持久化狀態與字體放大
+                self.assertEqual(app.dashboard_view.log_panel.winfo_manager(), "grid")
+                self.assertEqual(app.dashboard_view.log_panel.log_box.cget("font")[1], 13)
+                app.dashboard_view.toggle_log_panel()
+                app.update_idletasks()
+                self.assertEqual(app.dashboard_view.log_panel.winfo_manager(), "")
+                self.assertFalse(app.settings.show_log_panel)
+                app.dashboard_view.focus_log_search()
+                app.update_idletasks()
+                self.assertEqual(app.dashboard_view.log_panel.winfo_manager(), "grid")
+                self.assertTrue(app.settings.show_log_panel)
+
                 # 驗證日誌批次插入與關鍵字搜尋過濾
                 from src.models import LogEntry, LogLevel
 

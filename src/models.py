@@ -280,6 +280,7 @@ class AppSettings:
     appearance_mode: str = "Dark"  # "Dark" | "Light" | "System"
     color_scheme: str = "orange"  # Flexoki 8 色：orange / blue / cyan / green / purple / magenta / red / yellow
     sidebar_collapsed: bool = False
+    show_log_panel: bool = True
     serialize_execution: bool = True
     cooldown_seconds: int = 5  # 跨遊戲切換冷卻秒數，避免反作弊衝突與搶焦點
     max_log_lines: int = 5000
@@ -303,6 +304,7 @@ class AppSettings:
         if filtered.get("color_scheme") not in {"orange", "blue", "cyan", "green", "purple", "magenta", "red", "yellow"}:
             filtered["color_scheme"] = "orange"
         filtered["sidebar_collapsed"] = bool(filtered.get("sidebar_collapsed", False))
+        filtered["show_log_panel"] = bool(filtered.get("show_log_panel", True))
         try:
             filtered["max_log_lines"] = max(500, min(50000, int(filtered.get("max_log_lines", 5000))))
         except (TypeError, ValueError):

@@ -1,8 +1,8 @@
-﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.2.0-beta.3）：
+﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.2.0-beta.4）：
 
 - 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、即時篩選、上下排序、Hover 回饋與佇列提示）
-- 中欄（TaskDetailPanel）：選中遊戲控制面板（快捷啟動模式切換、啟動每日、即時耗時與開啟頁面設定）
-- 右欄（LogPanel）：加寬常駐即時日誌流（5000 行上限、批次插入、層級/關鍵字搜尋、複製與匯出）
+- 中欄（TaskDetailPanel）：選中遊戲控制面板（快捷啟動模式切換、啟動每日、即時耗時、日誌開關與原工具介面）
+- 右欄（LogPanel）：可開關精簡即時日誌流（放大字體、5000 行上限、批次插入、層級/關鍵字搜尋、複製與匯出）
 """
 
 from __future__ import annotations
@@ -39,6 +39,8 @@ class WorkbenchView(ctk.CTkFrame):
         machine_profiles: Optional[MachineProfileManager],
         on_open_hub: Callable[[], None],
         on_tasks_mutated: Callable[[], None],
+        initial_log_visible: bool = True,
+        on_log_visibility_changed: Optional[Callable[[bool], None]] = None,
     ) -> None:
         super().__init__(parent, fg_color=theme.BG_MAIN, bg_color=theme.BG_MAIN, corner_radius=0)
         self.task_manager = task_manager
@@ -47,12 +49,14 @@ class WorkbenchView(ctk.CTkFrame):
         self.machine_profiles = machine_profiles
         self.on_open_hub = on_open_hub
         self.on_tasks_mutated = on_tasks_mutated
+        self._on_log_visibility_changed = on_log_visibility_changed
+        self._log_visible: bool = bool(initial_log_visible)
 
         self.selected_task_id: Optional[str] = None
 
         self.grid_columnconfigure(0, weight=0, minsize=232)
-        self.grid_columnconfigure(1, weight=2, minsize=300)
-        self.grid_columnconfigure(2, weight=3, minsize=340)
+        self.grid_columnconfigure(1, weight=3, minsize=360)
+        self.grid_columnconfigure(2, weight=1, minsize=270)
         self.grid_rowconfigure(0, weight=1)
 
         self.list_panel = GameListPanel(
@@ -77,6 +81,7 @@ class WorkbenchView(ctk.CTkFrame):
             on_edit=self._edit_selected,
             on_delete=self._delete_selected,
             on_select_mode=self._on_select_mode,
+            on_toggle_log=self.toggle_log_panel,
         )
         self.detail_panel.grid(row=0, column=1, sticky="nsew", padx=4, pady=12)
 
@@ -86,9 +91,11 @@ class WorkbenchView(ctk.CTkFrame):
             get_logs=self.task_manager.get_logs,
             on_clear=self._clear_logs,
             on_export=self._export_logs,
+            on_close=lambda: self.set_log_visible(False),
         )
         self.log_panel.grid(row=0, column=2, sticky="nsew", padx=(4, 8), pady=12)
 
+        self.set_log_visible(self._log_visible, notify=False)
         self.refresh()
 
     # ------------------------------------------------------------------
@@ -114,7 +121,28 @@ class WorkbenchView(ctk.CTkFrame):
         self.log_panel.reload()
 
     def focus_log_search(self) -> None:
+        if not self._log_visible:
+            self.set_log_visible(True)
         self.log_panel.focus_search()
+
+    def toggle_log_panel(self) -> None:
+        self.set_log_visible(not self._log_visible)
+
+    def set_log_visible(self, visible: bool, notify: bool = True) -> None:
+        self._log_visible = bool(visible)
+        if self._log_visible:
+            self.grid_columnconfigure(1, weight=3, minsize=360)
+            self.grid_columnconfigure(2, weight=1, minsize=270)
+            self.detail_panel.grid_configure(padx=4)
+            self.log_panel.grid(row=0, column=2, sticky="nsew", padx=(4, 8), pady=12)
+        else:
+            self.log_panel.grid_remove()
+            self.grid_columnconfigure(1, weight=1, minsize=360)
+            self.grid_columnconfigure(2, weight=0, minsize=0)
+            self.detail_panel.grid_configure(padx=(4, 8))
+        self.detail_panel.set_log_visible_state(self._log_visible)
+        if notify and self._on_log_visibility_changed is not None:
+            self._on_log_visibility_changed(self._log_visible)
 
     def apply_theme_colors(self) -> None:
         """免重建即時更新本頁面 Flexoki 強調色系。"""

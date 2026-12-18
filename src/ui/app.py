@@ -1,4 +1,4 @@
-﻿"""Nexora V1.2.0-beta.3 主視窗框架：統一圓角可收合窄圖示側欄、官方遊戲應用程式圖示、線性介面圖示與 Flexoki 多色系同步。"""
+﻿"""Nexora V1.2.0-beta.4 主視窗框架：統一圓角可收合窄圖示側欄、官方遊戲應用程式圖示、可開關精簡日誌面板與 Flexoki 多色系同步。"""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from src.utils.win_admin import relaunch_as_admin
 logger = logging.getLogger(__name__)
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.2.0-beta.3"
+APP_VERSION = "V1.2.0-beta.4"
 
 SIDEBAR_EXPANDED_WIDTH = 198
 SIDEBAR_COLLAPSED_WIDTH = 62
@@ -349,6 +349,8 @@ class App(ctk.CTk):
                 machine_profiles=self.machine_profiles,
                 on_open_hub=lambda: self.show_tab("settings", settings_section="tools"),
                 on_tasks_mutated=self._on_tasks_mutated,
+                initial_log_visible=bool(self.settings.show_log_panel),
+                on_log_visibility_changed=self._on_log_visibility_changed,
             )
             view = self.dashboard_view
         elif tab_key == "scheduler":
@@ -390,10 +392,20 @@ class App(ctk.CTk):
         self.bind("<Control-Key-3>", lambda _e: self.show_tab("settings"))
         self.bind("<Control-f>", self._on_ctrl_f)
         self.bind("<Control-F>", self._on_ctrl_f)
+        self.bind("<Control-l>", self._on_ctrl_l)
+        self.bind("<Control-L>", self._on_ctrl_l)
 
     def _on_ctrl_f(self, _event: object = None) -> None:
         if self._active_tab == "dashboard" and self.dashboard_view is not None:
             self.dashboard_view.focus_log_search()
+
+    def _on_ctrl_l(self, _event: object = None) -> None:
+        if self._active_tab == "dashboard" and self.dashboard_view is not None:
+            self.dashboard_view.toggle_log_panel()
+
+    def _on_log_visibility_changed(self, visible: bool) -> None:
+        self.settings.show_log_panel = bool(visible)
+        self._schedule_settings_save()
 
     def _schedule_settings_save(self, delay_ms: int = 600) -> None:
         self._settings_dirty = True

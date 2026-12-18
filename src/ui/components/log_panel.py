@@ -21,6 +21,7 @@ class LogPanel(ctk.CTkFrame):
         get_logs: Callable[[str], list[LogEntry]],
         on_clear: Callable[[], None],
         on_export: Callable[[], None],
+        on_close: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(
             parent,
@@ -31,6 +32,7 @@ class LogPanel(ctk.CTkFrame):
         )
         self._get_selected_task_id = get_selected_task_id
         self._get_logs = get_logs
+        self._on_close = on_close
 
         self.level_filter_var = ctk.StringVar(value="全部")
         self.log_search_var = ctk.StringVar(value="")
@@ -49,7 +51,7 @@ class LogPanel(ctk.CTkFrame):
         theme.FlatLabel(
             head,
             text="即時日誌",
-            font=(theme.FONT_FAMILY, 13, "bold"),
+            font=(theme.FONT_FAMILY, 14, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_PRIMARY,
         ).grid(row=0, column=0, sticky="w")
@@ -63,10 +65,10 @@ class LogPanel(ctk.CTkFrame):
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
-            padx=7,
+            padx=6,
             pady=3,
             command=self._copy_logs,
-        ).grid(row=0, column=1, padx=(0, 4))
+        ).grid(row=0, column=1, padx=(0, 3))
 
         theme.FlatButton(
             head,
@@ -77,10 +79,10 @@ class LogPanel(ctk.CTkFrame):
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
-            padx=7,
+            padx=6,
             pady=3,
             command=on_clear,
-        ).grid(row=0, column=2, padx=(0, 4))
+        ).grid(row=0, column=2, padx=(0, 3))
 
         theme.FlatButton(
             head,
@@ -91,17 +93,33 @@ class LogPanel(ctk.CTkFrame):
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
-            padx=7,
+            padx=6,
             pady=3,
             command=on_export,
-        ).grid(row=0, column=3)
+        ).grid(row=0, column=3, padx=(0, 3 if on_close is not None else 0))
+
+        if on_close is not None:
+            close_btn = theme.FlatButton(
+                head,
+                text="",
+                image=icons.get_icon("x", size=13, color=theme.TEXT_SECONDARY),
+                font=(theme.FONT_FAMILY, 11),
+                fg_color=theme.BG_CARD,
+                hover_color=theme.NEUTRAL_BTN_HOVER,
+                text_color=theme.TEXT_SECONDARY,
+                padx=5,
+                pady=4,
+                command=on_close,
+            )
+            close_btn.grid(row=0, column=4)
+            theme.attach_tooltip(close_btn, "隱藏即時日誌 (Ctrl+L)")
 
         self.filter_seg = ctk.CTkSegmentedButton(
             self,
             values=["全部", "警告與錯誤", "僅錯誤"],
             variable=self.level_filter_var,
-            height=26,
-            font=(theme.FONT_FAMILY, 11),
+            height=28,
+            font=(theme.FONT_FAMILY, 12),
             command=lambda _: self.reload(),
         )
         self.filter_seg.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
@@ -110,8 +128,8 @@ class LogPanel(ctk.CTkFrame):
             self,
             textvariable=self.log_search_var,
             placeholder_text="搜尋日誌關鍵字 (Ctrl+F)...",
-            height=26,
-            font=(theme.FONT_FAMILY, 11),
+            height=28,
+            font=(theme.FONT_FAMILY, 12),
             bg_color=theme.BG_CARD,
         )
         self.search_entry.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 6))
@@ -121,7 +139,7 @@ class LogPanel(ctk.CTkFrame):
             self,
             fg_color=theme.LOG_BG,
             text_color=theme.LOG_LEVEL_COLORS[LogLevel.INFO],
-            font=(theme.MONO_FONT_FAMILY, 11),
+            font=(theme.MONO_FONT_FAMILY, 13),
             wrap="word",
             corner_radius=8,
         )
@@ -139,7 +157,7 @@ class LogPanel(ctk.CTkFrame):
         self.footer_lbl = theme.FlatLabel(
             foot,
             text="",
-            font=(theme.FONT_FAMILY, 10),
+            font=(theme.FONT_FAMILY, 11),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_MUTED,
             anchor="w",
@@ -150,10 +168,10 @@ class LogPanel(ctk.CTkFrame):
             foot,
             text="自動捲動",
             variable=self.autoscroll_var,
-            width=72,
-            checkbox_width=15,
-            checkbox_height=15,
-            font=(theme.FONT_FAMILY, 10),
+            width=78,
+            checkbox_width=16,
+            checkbox_height=16,
+            font=(theme.FONT_FAMILY, 11),
             bg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
         )

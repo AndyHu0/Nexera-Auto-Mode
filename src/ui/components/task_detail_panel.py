@@ -23,6 +23,7 @@ class TaskDetailPanel(ctk.CTkFrame):
         on_edit: Callable[[], None],
         on_delete: Callable[[], None],
         on_select_mode: Optional[Callable[[str], None]] = None,
+        on_toggle_log: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(
             parent,
@@ -33,6 +34,8 @@ class TaskDetailPanel(ctk.CTkFrame):
         )
         self.project_root = project_root
         self._on_select_mode = on_select_mode
+        self._on_toggle_log = on_toggle_log
+        self._log_visible: bool = True
         self._updating_mode_ui: bool = False
         self._last_center_wrap_w: int = 0
 
@@ -74,6 +77,24 @@ class TaskDetailPanel(ctk.CTkFrame):
         )
         self.status_lbl.pack(side="left")
 
+        self.log_toggle_btn: Optional[theme.FlatButton] = None
+        if self._on_toggle_log is not None:
+            self.log_toggle_btn = theme.FlatButton(
+                header,
+                text="隱藏日誌",
+                font=(theme.FONT_FAMILY, 11, "bold"),
+                fg_color=theme.ACCENT_SOFT,
+                hover_color=theme.NEUTRAL_BTN_HOVER,
+                text_color=theme.ACCENT,
+                border_width=1,
+                border_color=theme.ACCENT,
+                padx=8,
+                pady=3,
+                command=self._on_toggle_log,
+            )
+            self.log_toggle_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
+            theme.attach_tooltip(self.log_toggle_btn, "顯示／隱藏右側即時日誌面板 (Ctrl+L)")
+
         self.title_lbl = theme.FlatLabel(
             header,
             text="請選擇左側遊戲",
@@ -84,7 +105,7 @@ class TaskDetailPanel(ctk.CTkFrame):
             justify="left",
             wraplength=240,
         )
-        self.title_lbl.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.title_lbl.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
 
         # 主內容區（操作卡片 + 項目資訊）
         self.body = ctk.CTkScrollableFrame(self, fg_color=theme.BG_CARD, corner_radius=0)
@@ -561,7 +582,29 @@ class TaskDetailPanel(ctk.CTkFrame):
         limit_str = f" / {task.timeout_minutes:02d}:00" if task.timeout_minutes > 0 else ""
         self.status_lbl.configure(text=f"{status.label} · {elapsed_str}{limit_str}")
 
+    def set_log_visible_state(self, visible: bool) -> None:
+        self._log_visible = bool(visible)
+        if self.log_toggle_btn is None:
+            return
+        if self._log_visible:
+            self.log_toggle_btn.configure(
+                text="隱藏日誌",
+                fg_color=theme.ACCENT_SOFT,
+                hover_color=theme.NEUTRAL_BTN_HOVER,
+                text_color=theme.ACCENT,
+                border_color=theme.ACCENT,
+            )
+        else:
+            self.log_toggle_btn.configure(
+                text="顯示日誌",
+                fg_color=theme.NEUTRAL_BTN,
+                hover_color=theme.NEUTRAL_BTN_HOVER,
+                text_color=theme.TEXT_PRIMARY,
+                border_color=theme.BORDER_CARD,
+            )
+
     def apply_theme_colors(self, task: Optional[TaskConfig], status: Optional[TaskStatus]) -> None:
+        self.set_log_visible_state(self._log_visible)
         if task is not None:
             vis = icons.get_game_visual(task.game, task.catalog_id)
             exe_path = task.resolved_executable_path(base_dir=self.project_root)
