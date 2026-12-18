@@ -329,66 +329,66 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
         self.game_badge = theme.FlatLabel(
             self,
             text=f" {self.tool.game} ",
-            image=icons.get_game_icon(self.tool.game, self.tool.id, size=16),
+            image=icons.get_game_icon(self.tool.game, self.tool.id, size=18),
             compound="left",
-            font=(theme.FONT_FAMILY, 10, "bold"),
+            font=(theme.FONT_FAMILY, 12, "bold"),
             fg_color=vis.soft_bg,
             text_color=vis.accent,
             anchor="center",
             padx=6,
             pady=3,
         )
-        self.game_badge.grid(row=0, column=1, sticky="w", padx=(0, 8), pady=(10, 4))
+        self.game_badge.grid(row=0, column=1, sticky="w", padx=(0, 8), pady=(8, 3))
 
         self.name_lbl = theme.FlatLabel(
             self,
             text=self.tool.name,
-            font=(theme.FONT_FAMILY, 13, "bold"),
+            font=(theme.FONT_FAMILY, 14, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_PRIMARY,
             anchor="w",
         )
-        self.name_lbl.grid(row=0, column=2, sticky="ew", padx=(0, 8), pady=(10, 4))
+        self.name_lbl.grid(row=0, column=2, sticky="ew", padx=(0, 8), pady=(8, 3))
 
         self.version_badge = theme.FlatLabel(
             self,
             text="尚未安裝",
-            font=(theme.FONT_FAMILY, 10, "bold"),
+            font=(theme.FONT_FAMILY, 11, "bold"),
             fg_color=theme.BG_CARD_ALT,
             text_color=theme.TEXT_SECONDARY,
             anchor="center",
             padx=7,
             pady=3,
         )
-        self.version_badge.grid(row=0, column=3, sticky="e", padx=(0, 6), pady=(10, 4))
+        self.version_badge.grid(row=0, column=3, sticky="e", padx=(0, 6), pady=(8, 3))
 
         self.install_btn = theme.FlatButton(
             self,
             text=self._idle_install_text,
-            image=icons.get_icon("download", size=13, color="#FFFCF0"),
+            image=icons.get_icon("download", size=14, color="#FFFCF0"),
             compound="left",
-            font=(theme.FONT_FAMILY, 11, "bold"),
+            font=(theme.FONT_FAMILY, 12, "bold"),
             fg_color=theme.ACCENT,
             hover_color=theme.ACCENT_HOVER,
             text_color="#FFFCF0",
             padx=10,
-            pady=4,
+            pady=5,
             command=self._on_install_or_cancel,
         )
-        self.install_btn.grid(row=0, column=4, sticky="e", padx=(0, 14), pady=(10, 4))
+        self.install_btn.grid(row=0, column=4, sticky="e", padx=(0, 12), pady=(8, 3))
 
         # 第二列：狀態說明（左）| 輔助按鈕（右）
         self.status_label = theme.FlatLabel(
             self,
             text=f"{self.tool.repo} · tools\\{self.tool.id}",
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 12),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_MUTED,
             anchor="w",
             justify="left",
             wraplength=280,
         )
-        self.status_label.grid(row=1, column=0, columnspan=3, sticky="ew", padx=(38, 8), pady=(0, 10))
+        self.status_label.grid(row=1, column=0, columnspan=3, sticky="ew", padx=(36, 8), pady=(0, 8))
 
         sub_btns = theme.FlatFrame(self, fg_color=theme.BG_CARD)
         sub_btns.grid(row=1, column=3, columnspan=2, sticky="e", padx=(0, 14), pady=(0, 10))

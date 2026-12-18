@@ -44,19 +44,19 @@ class TaskDetailPanel(ctk.CTkFrame):
 
         # 頂部：遊戲徽章 + 狀態燈號 + 完整任務名稱
         header = theme.FlatFrame(self, fg_color=theme.BG_CARD)
-        header.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 8))
+        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
         header.grid_columnconfigure(0, weight=1)
 
         self.game_badge = ctk.CTkLabel(
             header,
             text="",
             compound="left",
-            font=(theme.FONT_FAMILY, 11, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             bg_color=theme.BG_CARD,
             fg_color=theme.ACCENT_SOFT,
             text_color=theme.ACCENT,
             corner_radius=6,
-            height=24,
+            height=28,
             padx=8,
         )
         self.game_badge.grid(row=0, column=0, sticky="w")
@@ -65,13 +65,13 @@ class TaskDetailPanel(ctk.CTkFrame):
         status_wrap.grid(row=0, column=1, sticky="e")
 
         self.dot = theme.FlatLabel(
-            status_wrap, text="●", font=(theme.FONT_FAMILY, 13), fg_color=theme.BG_CARD, text_color="#6B7280"
+            status_wrap, text="●", font=(theme.FONT_FAMILY, 14), fg_color=theme.BG_CARD, text_color="#6B7280"
         )
         self.dot.pack(side="left", padx=(0, 4))
         self.status_lbl = theme.FlatLabel(
             status_wrap,
             text="待機中",
-            font=(theme.FONT_FAMILY, 12, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
         )
@@ -82,45 +82,45 @@ class TaskDetailPanel(ctk.CTkFrame):
             self.log_toggle_btn = theme.FlatButton(
                 header,
                 text="隱藏日誌",
-                font=(theme.FONT_FAMILY, 11, "bold"),
+                font=(theme.FONT_FAMILY, 12, "bold"),
                 fg_color=theme.ACCENT_SOFT,
                 hover_color=theme.NEUTRAL_BTN_HOVER,
                 text_color=theme.ACCENT,
                 border_width=1,
                 border_color=theme.ACCENT,
                 padx=8,
-                pady=3,
+                pady=4,
                 command=self._on_toggle_log,
             )
-            self.log_toggle_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
+            self.log_toggle_btn.grid(row=0, column=2, sticky="e", padx=(8, 0))
             theme.attach_tooltip(self.log_toggle_btn, "顯示／隱藏右側即時日誌面板 (Ctrl+L)")
 
         self.title_lbl = theme.FlatLabel(
             header,
             text="請選擇左側遊戲",
-            font=(theme.FONT_FAMILY, 16, "bold"),
+            font=(theme.FONT_FAMILY, 18, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_PRIMARY,
             anchor="w",
             justify="left",
             wraplength=240,
         )
-        self.title_lbl.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        self.title_lbl.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
 
         # 主內容區（操作卡片 + 項目資訊）
         self.body = ctk.CTkScrollableFrame(self, fg_color=theme.BG_CARD, corner_radius=0)
-        self.body.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 6))
+        self.body.grid(row=1, column=0, sticky="nsew", padx=4, pady=(0, 2))
         self.body.grid_columnconfigure(0, weight=1)
         body = self.body
 
         theme.FlatLabel(
             body,
             text="快速操作",
-            font=(theme.FONT_FAMILY, 12, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=4, pady=(2, 8))
+        ).grid(row=0, column=0, sticky="w", padx=4, pady=(2, 5))
 
         # 操作卡片 1：啟動每日
         daily_card = ctk.CTkFrame(
@@ -130,55 +130,55 @@ class TaskDetailPanel(ctk.CTkFrame):
             border_width=1,
             border_color=theme.BORDER_CARD,
         )
-        daily_card.grid(row=1, column=0, sticky="ew", padx=2, pady=(0, 10))
+        daily_card.grid(row=1, column=0, sticky="ew", padx=2, pady=(0, 7))
         daily_card.grid_columnconfigure(0, weight=1)
 
         theme.FlatLabel(
             daily_card,
             text="啟動每日",
-            font=(theme.FONT_FAMILY, 15, "bold"),
+            font=(theme.FONT_FAMILY, 16, "bold"),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_PRIMARY,
             anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=(12, 6), pady=(12, 2))
+        ).grid(row=0, column=0, sticky="w", padx=(10, 6), pady=(8, 2))
 
         self.daily_cmd_lbl = theme.FlatLabel(
             daily_card,
             text="請選擇左側遊戲項目",
-            font=(theme.MONO_FONT_FAMILY, 11),
+            font=(theme.MONO_FONT_FAMILY, 12),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
             wraplength=130,
         )
-        self.daily_cmd_lbl.grid(row=1, column=0, sticky="ew", padx=(12, 6), pady=(0, 12))
+        self.daily_cmd_lbl.grid(row=1, column=0, sticky="ew", padx=(10, 6), pady=(0, 8))
 
         self.daily_btn = ctk.CTkButton(
             daily_card,
             text="啟動每日",
-            image=icons.get_icon("play", size=14, color="#FFFCF0"),
+            image=icons.get_icon("play", size=15, color="#FFFCF0"),
             compound="left",
-            width=112,
-            height=36,
+            width=126,
+            height=40,
             corner_radius=8,
-            font=(theme.FONT_FAMILY, 12, "bold"),
+            font=(theme.FONT_FAMILY, 14, "bold"),
             fg_color=theme.ACCENT,
             hover_color=theme.ACCENT_HOVER,
             text_color="#FFFCF0",
             command=on_toggle_daily,
         )
-        self.daily_btn.grid(row=0, column=1, rowspan=2, padx=(6, 12), pady=12)
+        self.daily_btn.grid(row=0, column=1, rowspan=2, padx=(6, 10), pady=8)
 
         # 快捷啟動模式選擇列（僅於任務具備 2 種以上啟動模式時顯示）
         self.mode_row = theme.FlatFrame(daily_card, fg_color=theme.BG_MAIN)
-        self.mode_row.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+        self.mode_row.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 8))
         self.mode_row.grid_columnconfigure(1, weight=1)
 
         theme.FlatLabel(
             self.mode_row,
             text="啟動模式：",
-            font=(theme.FONT_FAMILY, 11, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
@@ -189,9 +189,9 @@ class TaskDetailPanel(ctk.CTkFrame):
             self.mode_row,
             values=[""],
             variable=self.mode_var,
-            height=28,
-            font=(theme.FONT_FAMILY, 11),
-            dropdown_font=(theme.FONT_FAMILY, 11),
+            height=32,
+            font=(theme.FONT_FAMILY, 13),
+            dropdown_font=(theme.FONT_FAMILY, 12),
             bg_color=theme.BG_MAIN,
             command=self._handle_mode_change,
         )
@@ -206,39 +206,39 @@ class TaskDetailPanel(ctk.CTkFrame):
             border_width=1,
             border_color=theme.BORDER_CARD,
         )
-        gui_card.grid(row=2, column=0, sticky="ew", padx=2, pady=(0, 14))
+        gui_card.grid(row=2, column=0, sticky="ew", padx=2, pady=(0, 8))
         gui_card.grid_columnconfigure(0, weight=1)
 
         theme.FlatLabel(
             gui_card,
             text="原工具介面",
-            font=(theme.FONT_FAMILY, 15, "bold"),
+            font=(theme.FONT_FAMILY, 16, "bold"),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_PRIMARY,
             anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=(12, 6), pady=(12, 2))
+        ).grid(row=0, column=0, sticky="w", padx=(10, 6), pady=(8, 2))
 
         self.gui_cmd_lbl = theme.FlatLabel(
             gui_card,
             text="啟動原工具視窗調整細項參數",
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 12),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
             wraplength=130,
         )
-        self.gui_cmd_lbl.grid(row=1, column=0, sticky="ew", padx=(12, 6), pady=(0, 12))
+        self.gui_cmd_lbl.grid(row=1, column=0, sticky="ew", padx=(10, 6), pady=(0, 8))
 
         self.gui_btn = ctk.CTkButton(
             gui_card,
             text="開啟設定介面",
-            image=icons.get_icon("settings", size=14, color=theme.ACCENT),
+            image=icons.get_icon("settings", size=15, color=theme.ACCENT),
             compound="left",
-            width=120,
-            height=36,
+            width=126,
+            height=40,
             corner_radius=8,
-            font=(theme.FONT_FAMILY, 12, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.ACCENT_SOFT,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.ACCENT,
@@ -246,17 +246,17 @@ class TaskDetailPanel(ctk.CTkFrame):
             border_color=theme.ACCENT,
             command=on_open_settings_gui,
         )
-        self.gui_btn.grid(row=0, column=1, rowspan=2, padx=(6, 12), pady=12)
+        self.gui_btn.grid(row=0, column=1, rowspan=2, padx=(6, 10), pady=8)
 
         # 工具資訊摘要卡片
         theme.FlatLabel(
             body,
             text="工具資訊",
-            font=(theme.FONT_FAMILY, 12, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
-        ).grid(row=3, column=0, sticky="w", padx=4, pady=(2, 8))
+        ).grid(row=3, column=0, sticky="w", padx=4, pady=(2, 5))
 
         info_card = ctk.CTkFrame(
             body,
@@ -265,86 +265,86 @@ class TaskDetailPanel(ctk.CTkFrame):
             border_width=1,
             border_color=theme.BORDER_CARD,
         )
-        info_card.grid(row=4, column=0, sticky="ew", padx=2, pady=(0, 8))
-        info_card.grid_columnconfigure(0, minsize=78)
+        info_card.grid(row=4, column=0, sticky="ew", padx=2, pady=(0, 4))
+        info_card.grid_columnconfigure(0, minsize=86)
         info_card.grid_columnconfigure(1, weight=1)
 
         theme.FlatLabel(
             info_card,
             text="工具路徑",
-            font=(theme.FONT_FAMILY, 11, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_CARD_ALT,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
-        ).grid(row=0, column=0, sticky="nw", padx=(10, 6), pady=(10, 6))
+        ).grid(row=0, column=0, sticky="nw", padx=(10, 6), pady=(8, 4))
         self.info_path_lbl = theme.FlatLabel(
             info_card,
             text="-",
-            font=(theme.MONO_FONT_FAMILY, 11),
+            font=(theme.MONO_FONT_FAMILY, 12),
             fg_color=theme.BG_CARD_ALT,
             text_color=theme.TEXT_PRIMARY,
             anchor="w",
             justify="left",
             wraplength=150,
         )
-        self.info_path_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(10, 6))
+        self.info_path_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(8, 4))
 
         theme.FlatLabel(
             info_card,
             text="保護與紀錄",
-            font=(theme.FONT_FAMILY, 11, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_CARD_ALT,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
-        ).grid(row=1, column=0, sticky="nw", padx=(10, 6), pady=6)
+        ).grid(row=1, column=0, sticky="nw", padx=(10, 6), pady=4)
         self.info_meta_lbl = theme.FlatLabel(
             info_card,
             text="-",
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 12),
             fg_color=theme.BG_CARD_ALT,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
             wraplength=150,
         )
-        self.info_meta_lbl.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=6)
+        self.info_meta_lbl.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=4)
 
         theme.FlatLabel(
             info_card,
             text="使用備註",
-            font=(theme.FONT_FAMILY, 11, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_CARD_ALT,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
-        ).grid(row=2, column=0, sticky="nw", padx=(10, 6), pady=(6, 10))
+        ).grid(row=2, column=0, sticky="nw", padx=(10, 6), pady=(4, 8))
         self.info_notes_lbl = theme.FlatLabel(
             info_card,
             text="-",
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 12),
             fg_color=theme.BG_CARD_ALT,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
             wraplength=150,
         )
-        self.info_notes_lbl.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=(6, 10))
+        self.info_notes_lbl.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=(4, 8))
 
         # 底部輔助工具列（目錄 / 編輯 / 刪除）
         foot = theme.FlatFrame(self, fg_color=theme.BG_CARD)
-        foot.grid(row=2, column=0, sticky="ew", padx=14, pady=(4, 12))
+        foot.grid(row=2, column=0, sticky="ew", padx=10, pady=(2, 8))
         foot.grid_columnconfigure(0, weight=1)
 
         self.foot_hint_lbl = theme.FlatLabel(
             foot,
             text="",
-            font=(theme.FONT_FAMILY, 10),
+            font=(theme.FONT_FAMILY, 11),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_MUTED,
             anchor="w",
             justify="left",
             wraplength=110,
         )
-        self.foot_hint_lbl.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self.foot_hint_lbl.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
         foot_btns = theme.FlatFrame(foot, fg_color=theme.BG_CARD)
         foot_btns.grid(row=0, column=1, sticky="e")
@@ -352,14 +352,14 @@ class TaskDetailPanel(ctk.CTkFrame):
         self.folder_btn = theme.FlatButton(
             foot_btns,
             text=" 目錄",
-            image=icons.get_icon("folder", size=13, color=theme.TEXT_PRIMARY),
+            image=icons.get_icon("folder", size=14, color=theme.TEXT_PRIMARY),
             compound="left",
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 13),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
-            padx=9,
-            pady=4,
+            padx=10,
+            pady=5,
             command=on_open_folder,
         )
         self.folder_btn.pack(side="left", padx=2)
@@ -367,14 +367,14 @@ class TaskDetailPanel(ctk.CTkFrame):
         self.edit_btn = theme.FlatButton(
             foot_btns,
             text=" 編輯",
-            image=icons.get_icon("edit", size=13, color=theme.TEXT_PRIMARY),
+            image=icons.get_icon("edit", size=14, color=theme.TEXT_PRIMARY),
             compound="left",
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 13),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.TEXT_PRIMARY,
-            padx=9,
-            pady=4,
+            padx=10,
+            pady=5,
             command=on_edit,
         )
         self.edit_btn.pack(side="left", padx=2)
@@ -382,16 +382,16 @@ class TaskDetailPanel(ctk.CTkFrame):
         self.delete_btn = theme.FlatButton(
             foot_btns,
             text=" 刪除",
-            image=icons.get_icon("trash", size=13, color=theme.DANGER),
+            image=icons.get_icon("trash", size=14, color=theme.DANGER),
             compound="left",
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 13),
             fg_color=theme.NEUTRAL_BTN,
             hover_color=theme.NEUTRAL_BTN_HOVER,
             text_color=theme.DANGER,
             border_width=1,
             border_color=theme.BORDER_CARD,
-            padx=9,
-            pady=3,
+            padx=10,
+            pady=4,
             command=on_delete,
         )
         self.delete_btn.pack(side="left", padx=(2, 0))

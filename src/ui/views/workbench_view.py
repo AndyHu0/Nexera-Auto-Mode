@@ -1,4 +1,4 @@
-﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.2.0-beta.4）：
+﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.2.0-beta.5）：
 
 - 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、即時篩選、上下排序、Hover 回饋與佇列提示）
 - 中欄（TaskDetailPanel）：選中遊戲控制面板（快捷啟動模式切換、啟動每日、即時耗時、日誌開關與原工具介面）
@@ -54,9 +54,9 @@ class WorkbenchView(ctk.CTkFrame):
 
         self.selected_task_id: Optional[str] = None
 
-        self.grid_columnconfigure(0, weight=0, minsize=232)
-        self.grid_columnconfigure(1, weight=3, minsize=360)
-        self.grid_columnconfigure(2, weight=1, minsize=270)
+        self.grid_columnconfigure(0, weight=0, minsize=220)
+        self.grid_columnconfigure(1, weight=3, minsize=310)
+        self.grid_columnconfigure(2, weight=1, minsize=235)
         self.grid_rowconfigure(0, weight=1)
 
         self.list_panel = GameListPanel(
@@ -70,7 +70,7 @@ class WorkbenchView(ctk.CTkFrame):
             on_move=self._move_selected_task,
             project_root=self.task_manager.project_root,
         )
-        self.list_panel.grid(row=0, column=0, sticky="nsew", padx=(8, 4), pady=12)
+        self.list_panel.grid(row=0, column=0, sticky="nsew", padx=(6, 3), pady=6)
 
         self.detail_panel = TaskDetailPanel(
             self,
@@ -83,7 +83,7 @@ class WorkbenchView(ctk.CTkFrame):
             on_select_mode=self._on_select_mode,
             on_toggle_log=self.toggle_log_panel,
         )
-        self.detail_panel.grid(row=0, column=1, sticky="nsew", padx=4, pady=12)
+        self.detail_panel.grid(row=0, column=1, sticky="nsew", padx=3, pady=6)
 
         self.log_panel = LogPanel(
             self,
@@ -93,7 +93,7 @@ class WorkbenchView(ctk.CTkFrame):
             on_export=self._export_logs,
             on_close=lambda: self.set_log_visible(False),
         )
-        self.log_panel.grid(row=0, column=2, sticky="nsew", padx=(4, 8), pady=12)
+        self.log_panel.grid(row=0, column=2, sticky="nsew", padx=(3, 6), pady=6)
 
         self.set_log_visible(self._log_visible, notify=False)
         self.refresh()
@@ -131,15 +131,15 @@ class WorkbenchView(ctk.CTkFrame):
     def set_log_visible(self, visible: bool, notify: bool = True) -> None:
         self._log_visible = bool(visible)
         if self._log_visible:
-            self.grid_columnconfigure(1, weight=3, minsize=360)
-            self.grid_columnconfigure(2, weight=1, minsize=270)
-            self.detail_panel.grid_configure(padx=4)
-            self.log_panel.grid(row=0, column=2, sticky="nsew", padx=(4, 8), pady=12)
+            self.grid_columnconfigure(1, weight=3, minsize=310)
+            self.grid_columnconfigure(2, weight=1, minsize=235)
+            self.detail_panel.grid_configure(padx=3)
+            self.log_panel.grid(row=0, column=2, sticky="nsew", padx=(3, 6), pady=6)
         else:
             self.log_panel.grid_remove()
-            self.grid_columnconfigure(1, weight=1, minsize=360)
+            self.grid_columnconfigure(1, weight=1, minsize=310)
             self.grid_columnconfigure(2, weight=0, minsize=0)
-            self.detail_panel.grid_configure(padx=(4, 8))
+            self.detail_panel.grid_configure(padx=(3, 6))
         self.detail_panel.set_log_visible_state(self._log_visible)
         if notify and self._on_log_visibility_changed is not None:
             self._on_log_visibility_changed(self._log_visible)

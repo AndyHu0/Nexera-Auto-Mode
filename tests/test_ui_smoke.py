@@ -207,7 +207,7 @@ class TestUISmoke(unittest.TestCase):
 
                 # 驗證日誌可開關收合、持久化狀態與字體放大
                 self.assertEqual(app.dashboard_view.log_panel.winfo_manager(), "grid")
-                self.assertEqual(app.dashboard_view.log_panel.log_box.cget("font")[1], 13)
+                self.assertEqual(app.dashboard_view.log_panel.log_box.cget("font")[1], 14)
                 app.dashboard_view.toggle_log_panel()
                 app.update_idletasks()
                 self.assertEqual(app.dashboard_view.log_panel.winfo_manager(), "")

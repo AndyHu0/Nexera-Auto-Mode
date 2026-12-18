@@ -45,7 +45,7 @@ class SchedulerView(ctk.CTkFrame):
 
     def _build_ui(self) -> None:
         header = theme.FlatFrame(self, fg_color=theme.BG_MAIN)
-        header.grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 12))
+        header.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 6))
         header.grid_columnconfigure(0, weight=1)
 
         left = theme.FlatFrame(header, fg_color=theme.BG_MAIN)
@@ -61,20 +61,20 @@ class SchedulerView(ctk.CTkFrame):
         self.clock_label = theme.FlatLabel(
             left,
             text="",
-            font=(theme.MONO_FONT_FAMILY, 12),
+            font=(theme.MONO_FONT_FAMILY, 13),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_SECONDARY,
         )
-        self.clock_label.pack(side="left", padx=(14, 0), pady=(6, 0))
+        self.clock_label.pack(side="left", padx=(12, 0), pady=(5, 0))
 
         self.add_btn = ctk.CTkButton(
             header,
             text="新增排程",
-            image=icons.get_icon("plus", size=14, color="#FFFCF0"),
+            image=icons.get_icon("plus", size=15, color="#FFFCF0"),
             compound="left",
-            width=116,
-            height=34,
-            font=(theme.FONT_FAMILY, 12, "bold"),
+            width=120,
+            height=38,
+            font=(theme.FONT_FAMILY, 13, "bold"),
             bg_color=theme.BG_MAIN,
             fg_color=theme.ACCENT,
             hover_color=theme.ACCENT_HOVER,
@@ -90,31 +90,31 @@ class SchedulerView(ctk.CTkFrame):
             border_width=1,
             border_color=theme.BORDER_CARD,
         )
-        self.summary_card.grid(row=1, column=0, sticky="ew", padx=22, pady=(0, 10))
+        self.summary_card.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 6))
         self.summary_card.grid_columnconfigure(1, weight=1)
 
         self.summary_count_lbl = theme.FlatLabel(
             self.summary_card,
             text="已啟用 0 / 0 組定時排程",
-            font=(theme.FONT_FAMILY, 12, "bold"),
+            font=(theme.FONT_FAMILY, 13, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_PRIMARY,
             anchor="w",
         )
-        self.summary_count_lbl.grid(row=0, column=0, sticky="w", padx=(14, 10), pady=10)
+        self.summary_count_lbl.grid(row=0, column=0, sticky="w", padx=(12, 8), pady=8)
 
         self.summary_next_lbl = theme.FlatLabel(
             self.summary_card,
             text="目前無啟用中的定時排程",
-            font=(theme.FONT_FAMILY, 12),
+            font=(theme.FONT_FAMILY, 13),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
             anchor="e",
         )
-        self.summary_next_lbl.grid(row=0, column=1, sticky="e", padx=(10, 14), pady=10)
+        self.summary_next_lbl.grid(row=0, column=1, sticky="e", padx=(8, 12), pady=8)
 
         self.list_scroll = ctk.CTkScrollableFrame(self, fg_color=theme.BG_MAIN, corner_radius=0)
-        self.list_scroll.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 14))
+        self.list_scroll.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
         self.list_scroll.grid_columnconfigure(0, weight=1)
         theme.bind_scroll_resize(self.list_scroll, self._on_scroll_resize)
 
@@ -304,14 +304,14 @@ class SchedulerView(ctk.CTkFrame):
             pipe_lbl = theme.FlatLabel(
                 card,
                 text=f"執行順序：{pipeline_text}",
-                font=(theme.FONT_FAMILY, 12),
+                font=(theme.FONT_FAMILY, 13),
                 fg_color=theme.BG_CARD,
                 text_color=theme.TEXT_PRIMARY,
                 anchor="w",
                 wraplength=current_wrap,
                 justify="left",
             )
-            pipe_lbl.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 6))
+            pipe_lbl.grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 4))
             self._pipeline_labels.append(pipe_lbl)
 
             # 路徑健檢警示（綁定任務已移除或目標執行檔尚未安裝）
@@ -354,7 +354,7 @@ class SchedulerView(ctk.CTkFrame):
             meta_lbl = theme.FlatLabel(
                 bottom_row,
                 text=f"下次預計執行：{next_str}   ·   上次觸發：{last_str}",
-                font=(theme.FONT_FAMILY, 11),
+                font=(theme.FONT_FAMILY, 12),
                 fg_color=theme.BG_CARD,
                 text_color=theme.TEXT_SECONDARY,
                 anchor="w",

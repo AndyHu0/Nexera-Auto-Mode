@@ -284,7 +284,7 @@ class AppSettings:
     serialize_execution: bool = True
     cooldown_seconds: int = 5  # 跨遊戲切換冷卻秒數，避免反作弊衝突與搶焦點
     max_log_lines: int = 5000
-    window_geometry: str = "1280x760"
+    window_geometry: str = "1040x650"
     github_proxy: str = ""  # 選填 GitHub 下載加速前綴，例如 https://gh-proxy.com/
     discord_webhook_url: str = ""
     telegram_bot_token: str = ""

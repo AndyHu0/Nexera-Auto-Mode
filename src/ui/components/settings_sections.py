@@ -24,22 +24,22 @@ def create_section_card(parent: ctk.CTkBaseClass, section_idx: int, title: str) 
     title_lbl = theme.FlatLabel(
         parent,
         text=title,
-        font=(theme.FONT_FAMILY, 13, "bold"),
+        font=(theme.FONT_FAMILY, 14, "bold"),
         fg_color=theme.BG_MAIN,
         text_color=theme.TEXT_SECONDARY,
         anchor="w",
     )
-    title_lbl.grid(row=base_row, column=0, sticky="w", padx=10, pady=(10 if section_idx else 6, 4))
+    title_lbl.grid(row=base_row, column=0, sticky="w", padx=6, pady=(6 if section_idx else 4, 3))
 
     card = ctk.CTkFrame(
         parent,
         bg_color=theme.BG_MAIN,
         fg_color=theme.BG_CARD,
-        corner_radius=12,
+        corner_radius=10,
         border_width=1,
         border_color=theme.BORDER_CARD,
     )
-    card.grid(row=base_row + 1, column=0, sticky="ew", padx=6, pady=(0, 6))
+    card.grid(row=base_row + 1, column=0, sticky="ew", padx=4, pady=(0, 4))
     card.grid_columnconfigure(0, weight=1)
     card._section_title_lbl = title_lbl  # type: ignore[attr-defined]
     return card
@@ -55,30 +55,30 @@ def add_list_row(
     title_color: Optional[object] = None,
 ) -> theme.FlatFrame:
     line = theme.FlatFrame(card, fg_color=theme.BG_CARD)
-    line.grid(row=row, column=0, sticky="ew", padx=16, pady=12)
+    line.grid(row=row, column=0, sticky="ew", padx=12, pady=8)
     line.grid_columnconfigure(0, weight=1)
 
     theme.FlatLabel(
         line,
         text=title,
-        font=(theme.FONT_FAMILY, 13, "bold"),
+        font=(theme.FONT_FAMILY, 14, "bold"),
         fg_color=theme.BG_CARD,
         text_color=title_color or theme.TEXT_PRIMARY,
         anchor="w",
-    ).grid(row=0, column=0, sticky="w", padx=(0, 14))
+    ).grid(row=0, column=0, sticky="w", padx=(0, 12))
 
     if subtitle:
         sub_lbl = theme.FlatLabel(
             line,
             text=subtitle,
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 12),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
             wraplength=380,
         )
-        sub_lbl.grid(row=1, column=0, sticky="ew", padx=(0, 14), pady=(2, 0))
+        sub_lbl.grid(row=1, column=0, sticky="ew", padx=(0, 12), pady=(2, 0))
         subtitle_labels.append(sub_lbl)
 
     ctrl = control_builder(line)
@@ -131,27 +131,27 @@ class AppearanceSection:
         theme.FlatLabel(
             card,
             text="主題強調色",
-            font=(theme.FONT_FAMILY, 13, "bold"),
+            font=(theme.FONT_FAMILY, 14, "bold"),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_PRIMARY,
             anchor="w",
-        ).grid(row=2, column=0, sticky="w", padx=16, pady=(12, 0))
+        ).grid(row=2, column=0, sticky="w", padx=12, pady=(8, 0))
 
         palette_sub = theme.FlatLabel(
             card,
             text="點擊立即套用，不需重啟程式",
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 12),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
             wraplength=460,
         )
-        palette_sub.grid(row=3, column=0, sticky="ew", padx=16, pady=(2, 8))
+        palette_sub.grid(row=3, column=0, sticky="ew", padx=12, pady=(2, 6))
         subtitle_labels.append(palette_sub)
 
         swatch_grid = theme.FlatFrame(card, fg_color=theme.BG_CARD)
-        swatch_grid.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 12))
+        swatch_grid.grid(row=4, column=0, sticky="ew", padx=8, pady=(0, 8))
         for col in range(4):
             swatch_grid.grid_columnconfigure(col, weight=1, uniform="swatch")
 

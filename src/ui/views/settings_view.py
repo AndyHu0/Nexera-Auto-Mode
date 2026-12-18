@@ -65,7 +65,7 @@ class SettingsView(ctk.CTkFrame):
 
     def _build_ui(self) -> None:
         header = theme.FlatFrame(self, fg_color=theme.BG_MAIN)
-        header.grid(row=0, column=0, sticky="ew", padx=22, pady=(16, 8))
+        header.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 6))
         header.grid_columnconfigure(0, weight=1)
 
         theme.FlatLabel(
@@ -80,33 +80,33 @@ class SettingsView(ctk.CTkFrame):
         self.header_sub_lbl = theme.FlatLabel(
             header,
             text="變更會自動儲存，也可按右側立即存檔",
-            font=(theme.FONT_FAMILY, 12),
+            font=(theme.FONT_FAMILY, 13),
             fg_color=theme.BG_MAIN,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
             wraplength=480,
         )
-        self.header_sub_lbl.grid(row=1, column=0, sticky="ew", padx=(0, 12), pady=(2, 0))
+        self.header_sub_lbl.grid(row=1, column=0, sticky="ew", padx=(0, 10), pady=(2, 0))
 
         self.header_status_lbl = theme.FlatLabel(
             header,
             text="",
-            font=(theme.FONT_FAMILY, 11, "bold"),
+            font=(theme.FONT_FAMILY, 12, "bold"),
             fg_color=theme.BG_MAIN,
             text_color=theme.SUCCESS,
             anchor="e",
         )
-        self.header_status_lbl.grid(row=0, column=1, rowspan=2, sticky="e", padx=(0, 10))
+        self.header_status_lbl.grid(row=0, column=1, rowspan=2, sticky="e", padx=(0, 8))
 
         self.save_btn = ctk.CTkButton(
             header,
             text="儲存設定",
-            image=icons.get_icon("save", size=14, color="#FFFCF0"),
+            image=icons.get_icon("save", size=15, color="#FFFCF0"),
             compound="left",
-            width=118,
-            height=34,
-            font=(theme.FONT_FAMILY, 12, "bold"),
+            width=120,
+            height=38,
+            font=(theme.FONT_FAMILY, 13, "bold"),
             bg_color=theme.BG_MAIN,
             fg_color=theme.ACCENT,
             hover_color=theme.ACCENT_HOVER,
@@ -116,7 +116,7 @@ class SettingsView(ctk.CTkFrame):
 
         # 子分頁切換列（一般與外觀 / 開源工具中心 / 通知推播）
         nav_wrap = theme.FlatFrame(self, fg_color=theme.BG_MAIN)
-        nav_wrap.grid(row=1, column=0, sticky="ew", padx=22, pady=(0, 8))
+        nav_wrap.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 6))
         nav_wrap.grid_columnconfigure(0, weight=1)
 
         self.section_var = ctk.StringVar(value="一般與外觀")
@@ -125,14 +125,14 @@ class SettingsView(ctk.CTkFrame):
             nav_wrap,
             values=section_values,
             variable=self.section_var,
-            height=32,
-            font=(theme.FONT_FAMILY, 12, "bold"),
+            height=36,
+            font=(theme.FONT_FAMILY, 13, "bold"),
             command=self._on_section_seg_changed,
         )
         self.section_seg.grid(row=0, column=0, sticky="w")
 
         self.scroll = ctk.CTkScrollableFrame(self, fg_color=theme.BG_MAIN, corner_radius=0)
-        self.scroll.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 12))
+        self.scroll.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
         self.scroll.grid_columnconfigure(0, weight=1)
         scroll = self.scroll
 

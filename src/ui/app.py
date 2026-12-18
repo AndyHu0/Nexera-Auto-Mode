@@ -1,4 +1,4 @@
-﻿"""Nexora V1.2.0-beta.4 主視窗框架：統一圓角可收合窄圖示側欄、官方遊戲應用程式圖示、可開關精簡日誌面板與 Flexoki 多色系同步。"""
+﻿"""Nexora V1.2.0-beta.5 主視窗框架：緊湊視窗尺寸、大字體易讀 UI、官方遊戲應用程式圖示與可開關日誌面板。"""
 
 from __future__ import annotations
 
@@ -25,10 +25,10 @@ from src.utils.win_admin import relaunch_as_admin
 logger = logging.getLogger(__name__)
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.2.0-beta.4"
+APP_VERSION = "V1.2.0-beta.5"
 
-SIDEBAR_EXPANDED_WIDTH = 198
-SIDEBAR_COLLAPSED_WIDTH = 62
+SIDEBAR_EXPANDED_WIDTH = 176
+SIDEBAR_COLLAPSED_WIDTH = 56
 POLL_INTERVAL_ACTIVE_MS = 50
 POLL_INTERVAL_IDLE_MS = 220
 
@@ -51,7 +51,7 @@ class App(ctk.CTk):
 
         self.title(f"{APP_NAME} {APP_VERSION} · 二遊自動化整合器")
         self.geometry(self.settings.window_geometry)
-        self.minsize(980, 620)
+        self.minsize(820, 540)
         self.configure(fg_color=theme.BG_MAIN)
         self._logo_ctk_image: Optional[ctk.CTkImage] = None
         self._window_icon_photo: object = None
@@ -177,18 +177,18 @@ class App(ctk.CTk):
         # 側欄與主內容之間的 1px 分隔線
         theme.FlatFrame(self, width=1, fg_color=theme.BORDER_CARD).grid(row=0, column=1, sticky="ns")
 
-        # 左上角：固定於左側 11px 的欄目開關圖示 (☰) + 展開時顯示品牌 Logo 與 Nexora 標題
+        # 左上角：固定於左側 8px 的欄目開關圖示 + 展開時顯示品牌 Logo 與 Nexora 標題
         self.top_bar = theme.FlatFrame(self.sidebar, fg_color=theme.BG_SIDEBAR)
-        self.top_bar.grid(row=0, column=0, sticky="ew", padx=0, pady=(14, 16))
+        self.top_bar.grid(row=0, column=0, sticky="ew", padx=0, pady=(10, 10))
         self.top_bar.grid_columnconfigure(0, weight=0)
         self.top_bar.grid_columnconfigure(1, weight=1)
 
         self.sidebar_toggle_btn = ctk.CTkButton(
             self.top_bar,
             text="",
-            image=icons.get_icon("menu", size=18, color=theme.TEXT_PRIMARY),
+            image=icons.get_icon("menu", size=20, color=theme.TEXT_PRIMARY),
             width=40,
-            height=38,
+            height=40,
             corner_radius=8,
             font=(theme.FONT_FAMILY, 17, "bold"),
             bg_color=theme.BG_SIDEBAR,
@@ -199,20 +199,20 @@ class App(ctk.CTk):
             border_color=theme.BORDER_CARD,
             command=self.toggle_sidebar,
         )
-        self.sidebar_toggle_btn.grid(row=0, column=0, sticky="w", padx=(11, 0))
+        self.sidebar_toggle_btn.grid(row=0, column=0, sticky="w", padx=(8, 0))
         theme.attach_tooltip(
             self.sidebar_toggle_btn,
             lambda: "展開側欄" if self._sidebar_collapsed else "收合側欄",
         )
 
         self.brand_box = theme.FlatFrame(self.top_bar, fg_color=theme.BG_SIDEBAR)
-        self.brand_box.grid(row=0, column=1, sticky="ew", padx=(8, 10))
+        self.brand_box.grid(row=0, column=1, sticky="ew", padx=(6, 8))
         self.brand_box.grid_columnconfigure(1, weight=1)
 
         logo_img = self._load_sidebar_logo()
         if logo_img is not None:
             ctk.CTkLabel(self.brand_box, text="", image=logo_img, bg_color=theme.BG_SIDEBAR).grid(
-                row=0, column=0, rowspan=2, padx=(0, 6), sticky="w"
+                row=0, column=0, rowspan=2, padx=(0, 5), sticky="w"
             )
 
         theme.FlatLabel(
@@ -237,8 +237,8 @@ class App(ctk.CTk):
             btn = ctk.CTkButton(
                 self.sidebar,
                 text="",
-                width=40 if self._sidebar_collapsed else 178,
-                height=38,
+                width=40 if self._sidebar_collapsed else 160,
+                height=42,
                 corner_radius=8,
                 border_width=0,
                 bg_color=theme.BG_SIDEBAR,
@@ -247,7 +247,7 @@ class App(ctk.CTk):
                 text_color=theme.TEXT_PRIMARY,
                 command=lambda k=key: self.show_tab(k),
             )
-            btn.grid(row=idx, column=0, sticky="ew", padx=11 if self._sidebar_collapsed else 10, pady=4)
+            btn.grid(row=idx, column=0, sticky="ew", padx=8, pady=3)
             self._nav_buttons[key] = btn
             shortcut_num = 1 if key == "dashboard" else 2
             theme.attach_tooltip(
@@ -255,9 +255,9 @@ class App(ctk.CTk):
                 lambda k=key, n=shortcut_num: f"{self._nav_meta[k][1]} (Ctrl+{n})" if self._sidebar_collapsed else "",
             )
 
-        # 左下角底部區：展開時顯示精簡運行狀態 + 固定建置於窄側欄上的 ⚙ 設定按鈕
+        # 左下角底部區：展開時顯示精簡運行狀態 + 固定建置於窄側欄上的設定按鈕
         self.sidebar_footer = theme.FlatFrame(self.sidebar, fg_color=theme.BG_SIDEBAR)
-        self.sidebar_footer.grid(row=4, column=0, sticky="ew", padx=10, pady=(8, 14))
+        self.sidebar_footer.grid(row=4, column=0, sticky="ew", padx=8, pady=(6, 10))
         self.sidebar_footer.grid_columnconfigure(0, weight=1)
 
         self.status_card = ctk.CTkFrame(
@@ -268,48 +268,48 @@ class App(ctk.CTk):
             border_width=1,
             border_color=theme.BORDER_CARD,
         )
-        self.status_card.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        self.status_card.grid(row=0, column=0, sticky="ew", pady=(0, 6))
 
         theme.FlatLabel(
             self.status_card,
             text=f" {self.machine_profiles.machine_id}",
-            image=icons.get_icon("home", size=12, color=theme.TEXT_MUTED),
+            image=icons.get_icon("home", size=13, color=theme.TEXT_MUTED),
             compound="left",
-            font=(theme.MONO_FONT_FAMILY, 10),
+            font=(theme.MONO_FONT_FAMILY, 11),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_MUTED,
             anchor="w",
-        ).pack(fill="x", padx=10, pady=(7, 2))
+        ).pack(fill="x", padx=8, pady=(6, 2))
 
         self.queue_badge = theme.FlatLabel(
             self.status_card,
             text="狀態：全部待機中",
-            font=(theme.FONT_FAMILY, 11),
+            font=(theme.FONT_FAMILY, 12),
             fg_color=theme.BG_CARD,
             text_color=theme.TEXT_SECONDARY,
             anchor="w",
         )
-        self.queue_badge.pack(fill="x", padx=10, pady=(0, 7))
+        self.queue_badge.pack(fill="x", padx=8, pady=(0, 6))
 
         # 收合側欄時的迷你狀態指示點（讓使用者一眼辨識是否有任務運行中）
         self.mini_status_dot = theme.FlatLabel(
             self.sidebar_footer,
             text="●",
-            font=(theme.FONT_FAMILY, 13),
+            font=(theme.FONT_FAMILY, 14),
             fg_color=theme.BG_SIDEBAR,
             text_color=theme.TEXT_MUTED,
             anchor="center",
-            pady=4,
+            pady=3,
         )
-        self.mini_status_dot.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        self.mini_status_dot.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         theme.attach_tooltip(self.mini_status_dot, lambda: self._mini_status_tooltip_text)
 
-        # 左下角設定齒輪按鈕（統一圓角樣式：收合只顯 ⚙、展開顯示 ⚙  設定）
+        # 左下角設定按鈕
         self.settings_btn = ctk.CTkButton(
             self.sidebar_footer,
             text="",
-            width=40 if self._sidebar_collapsed else 178,
-            height=38,
+            width=40 if self._sidebar_collapsed else 160,
+            height=42,
             corner_radius=8,
             border_width=0,
             bg_color=theme.BG_SIDEBAR,
@@ -438,7 +438,7 @@ class App(ctk.CTk):
     def _apply_sidebar_visual_state(self) -> None:
         collapsed = self._sidebar_collapsed
         target_w = SIDEBAR_COLLAPSED_WIDTH if collapsed else SIDEBAR_EXPANDED_WIDTH
-        nav_padx = 11 if collapsed else 10
+        nav_padx = 8
 
         self.grid_columnconfigure(0, weight=0, minsize=target_w)
         self.sidebar.configure(width=target_w)
@@ -458,7 +458,7 @@ class App(ctk.CTk):
             is_active = key == self._active_tab
             icon_img = icons.get_icon(
                 icon_name,
-                size=18,
+                size=20,
                 color="#FFFCF0" if is_active else theme.TEXT_PRIMARY,
             )
             if key != "settings":
@@ -478,8 +478,8 @@ class App(ctk.CTk):
                     image=icon_img,
                     compound="left",
                     anchor="w",
-                    width=178,
-                    font=(theme.FONT_FAMILY, 13, "bold"),
+                    width=160,
+                    font=(theme.FONT_FAMILY, 14, "bold"),
                 )
 
     def show_tab(self, tab_key: str, settings_section: Optional[str] = None) -> None:
