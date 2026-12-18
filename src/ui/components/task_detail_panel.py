@@ -443,9 +443,10 @@ class TaskDetailPanel(ctk.CTkFrame):
             return
 
         vis = icons.get_game_visual(task.game, task.catalog_id)
+        exe_path = task.resolved_executable_path(base_dir=self.project_root)
         self.game_badge.configure(
             text=f"  {task.game}",
-            image=icons.get_game_icon(task.game, task.catalog_id, size=14),
+            image=icons.get_game_icon(task.game, task.catalog_id, size=16, executable_path=exe_path),
             fg_color=vis.soft_bg,
             text_color=vis.accent,
         )
@@ -561,8 +562,9 @@ class TaskDetailPanel(ctk.CTkFrame):
     def apply_theme_colors(self, task: Optional[TaskConfig], status: Optional[TaskStatus]) -> None:
         if task is not None:
             vis = icons.get_game_visual(task.game, task.catalog_id)
+            exe_path = task.resolved_executable_path(base_dir=self.project_root)
             self.game_badge.configure(
-                image=icons.get_game_icon(task.game, task.catalog_id, size=14),
+                image=icons.get_game_icon(task.game, task.catalog_id, size=16, executable_path=exe_path),
                 fg_color=vis.soft_bg,
                 text_color=vis.accent,
             )

@@ -27,7 +27,7 @@ if exist "dist\!EXE_NAME!.exe" (
     echo [Backup] Saved previous build to releases\backup\!EXE_NAME!_!BACKUP_TS!.exe
 )
 
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --name "!EXE_NAME!" --icon "assets\nexora.ico" --workpath "%TEMP%\nexora_build" --distpath "%TEMP%\nexora_dist" --add-binary "vendor\7zr.exe;vendor" --add-data "assets\nexora.ico;assets" --add-data "assets\nexora.png;assets" --add-data "assets\flexoki_theme.json;assets" --add-data "assets\icons\png;assets\icons\png" --add-data "assets\icons\games_png;assets\icons\games_png" --collect-all customtkinter --collect-all py7zr "main.py"
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --name "!EXE_NAME!" --icon "assets\nexora.ico" --workpath "%TEMP%\nexora_build" --distpath "%TEMP%\nexora_dist" --add-binary "vendor\7zr.exe;vendor" --add-data "assets\nexora.ico;assets" --add-data "assets\nexora.png;assets" --add-data "assets\flexoki_theme.json;assets" --add-data "assets\icons\png;assets\icons\png" --add-data "assets\icons\games_png;assets\icons\games_png" --add-data "assets\icons\games_app;assets\icons\games_app" --collect-all customtkinter --collect-all py7zr "main.py"
 if errorlevel 1 (
     echo [Error] PyInstaller build failed.
     pause

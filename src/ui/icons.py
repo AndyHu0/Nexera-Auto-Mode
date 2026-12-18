@@ -1,17 +1,20 @@
 """Nexora 統一圖示載入與即時著色引擎（零額外相依，支援高 DPI 與 Flexoki 亮／暗雙模式）。
 
-- 所有圖示皆預先由 24x24 線性 SVG 轉繪為 96x96 抗鋸齒透明遮罩 PNG，執行期以 Pillow 即時著色與快取。
-- 提供介面功能圖示 (`get_icon`) 與各款遊戲專屬識別徽章 (`get_game_icon` / `get_game_visual`)。
+- 介面功能圖示 (`get_icon`)：預先由 24x24 線性 SVG 轉繪為 96x96 抗鋸齒透明遮罩 PNG，執行期以 Pillow 即時著色與快取。
+- 遊戲應用程式圖示 (`get_game_icon` / `get_game_visual`)：優先使用內建官方 App 圖示 (`assets/icons/games_app`)；自訂工具支援透過 Windows API 自動擷取 `.exe` 原生應用程式圖示；若無則退回線性識別徽章。
 """
 
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import sys
 from typing import Optional, Union
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from src.ui import theme
 
@@ -19,7 +22,9 @@ ColorSpec = Union[str, tuple[str, str], list[str]]
 
 _MASK_CACHE: dict[tuple[str, str], Optional[Image.Image]] = {}
 _TINTED_PIL_CACHE: dict[tuple[str, str, int, str], Image.Image] = {}
-_CTK_IMAGE_CACHE: dict[tuple[str, str, int, str, str], object] = {}
+_APP_ICON_PIL_CACHE: dict[tuple[str, int, bool], Optional[Image.Image]] = {}
+_EXE_ICON_PIL_CACHE: dict[tuple[str, int, int, bool], Optional[Image.Image]] = {}
+_CTK_IMAGE_CACHE: dict[tuple[object, ...], object] = {}
 
 
 @dataclass(frozen=True)
@@ -213,14 +218,303 @@ def get_game_visual(game: str = "", catalog_id: str = "") -> GameVisual:
     return GameVisual(key="generic", accent=theme.ACCENT, soft_bg=theme.ACCENT_SOFT)
 
 
+def _apply_rounded_corners(img: Image.Image, radius_ratio: float = 0.22) -> Image.Image:
+    """以 2x 超取樣圓角遮罩裁切應用程式圖示，確保高 DPI 邊緣平滑抗鋸齒。"""
+    w, h = img.size
+    scale = 2
+    mw, mh = w * scale, h * scale
+    radius = max(2, int(round(min(mw, mh) * radius_ratio)))
+    mask_hi = Image.new("L", (mw, mh), 0)
+    ImageDraw.Draw(mask_hi).rounded_rectangle((0, 0, mw - 1, mh - 1), radius=radius, fill=255)
+    mask = mask_hi.resize((w, h), Image.Resampling.LANCZOS)
+
+    out = img.convert("RGBA").copy()
+    existing_alpha = out.getchannel("A")
+    # 結合原圖透明度與圓角遮罩，保留既有透明邊緣
+    combined = Image.composite(existing_alpha, Image.new("L", (w, h), 0), mask)
+    out.putalpha(combined)
+    return out
+
+
+def _load_app_icon_image(key: str, render_px: int, rounded: bool = True) -> Optional[Image.Image]:
+    """載入內建於 assets/icons/games_app/<key>.png 的官方遊戲應用程式圖示。"""
+    cache_key = (key, render_px, rounded)
+    if cache_key in _APP_ICON_PIL_CACHE:
+        return _APP_ICON_PIL_CACHE[cache_key]
+
+    base_dir = _resolve_icons_dir("games_app")
+    if base_dir is None:
+        _APP_ICON_PIL_CACHE[cache_key] = None
+        return None
+    path = base_dir / f"{key}.png"
+    if not path.is_file():
+        _APP_ICON_PIL_CACHE[cache_key] = None
+        return None
+    try:
+        with Image.open(path) as raw:
+            img = raw.convert("RGBA")
+            if img.size != (render_px, render_px):
+                img = img.resize((render_px, render_px), Image.Resampling.LANCZOS)
+            else:
+                img = img.copy()
+        if rounded:
+            img = _apply_rounded_corners(img)
+        _APP_ICON_PIL_CACHE[cache_key] = img
+        return img
+    except Exception:
+        _APP_ICON_PIL_CACHE[cache_key] = None
+        return None
+
+
+class _ICONINFO(ctypes.Structure):
+    _fields_ = [
+        ("fIcon", wintypes.BOOL),
+        ("xHotspot", wintypes.DWORD),
+        ("yHotspot", wintypes.DWORD),
+        ("hbmMask", wintypes.HBITMAP),
+        ("hbmColor", wintypes.HBITMAP),
+    ]
+
+
+class _BITMAP(ctypes.Structure):
+    _fields_ = [
+        ("bmType", wintypes.LONG),
+        ("bmWidth", wintypes.LONG),
+        ("bmHeight", wintypes.LONG),
+        ("bmWidthBytes", wintypes.LONG),
+        ("bmPlanes", wintypes.WORD),
+        ("bmBitsPixel", wintypes.WORD),
+        ("bmBits", ctypes.c_void_p),
+    ]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+def _extract_hicon_to_pil(hicon: int) -> Optional[Image.Image]:
+    """將 Windows HICON 轉為含完整透明通道之 Pillow RGBA 影像。"""
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+
+    info = _ICONINFO()
+    if not user32.GetIconInfo(wintypes.HANDLE(hicon), ctypes.byref(info)):
+        return None
+
+    hdc = None
+    try:
+        if not info.hbmColor:
+            return None
+        bm = _BITMAP()
+        if gdi32.GetObjectW(wintypes.HANDLE(info.hbmColor), ctypes.sizeof(_BITMAP), ctypes.byref(bm)) == 0:
+            return None
+        w = int(bm.bmWidth)
+        h = abs(int(bm.bmHeight))
+        if w <= 0 or h <= 0:
+            return None
+
+        bmi = _BITMAPINFOHEADER()
+        bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.biWidth = w
+        bmi.biHeight = -h  # top-down DIB
+        bmi.biPlanes = 1
+        bmi.biBitCount = 32
+        bmi.biCompression = 0  # BI_RGB
+
+        buf = ctypes.create_string_buffer(w * h * 4)
+        hdc = user32.GetDC(None)
+        rows = gdi32.GetDIBits(
+            wintypes.HANDLE(hdc),
+            wintypes.HANDLE(info.hbmColor),
+            0,
+            h,
+            buf,
+            ctypes.byref(bmi),
+            0,
+        )
+        if rows == 0:
+            return None
+
+        raw_bytes = bytearray(buf.raw)
+        # 舊版 24-bit 圖示不含 Alpha 通道時，改由 hbmMask 還原透明度
+        has_alpha = any(raw_bytes[3::4])
+        if not has_alpha and info.hbmMask:
+            mask_buf = ctypes.create_string_buffer(w * h * 4)
+            m_rows = gdi32.GetDIBits(
+                wintypes.HANDLE(hdc),
+                wintypes.HANDLE(info.hbmMask),
+                0,
+                h,
+                mask_buf,
+                ctypes.byref(bmi),
+                0,
+            )
+            if m_rows:
+                m_raw = mask_buf.raw
+                for i in range(0, len(raw_bytes), 4):
+                    raw_bytes[i + 3] = 0 if m_raw[i] > 127 else 255
+            else:
+                for i in range(3, len(raw_bytes), 4):
+                    raw_bytes[i] = 255
+
+        return Image.frombuffer("RGBA", (w, h), bytes(raw_bytes), "raw", "BGRA", 0, 1).copy()
+    finally:
+        if hdc:
+            user32.ReleaseDC(None, wintypes.HANDLE(hdc))
+        if info.hbmColor:
+            gdi32.DeleteObject(wintypes.HANDLE(info.hbmColor))
+        if info.hbmMask:
+            gdi32.DeleteObject(wintypes.HANDLE(info.hbmMask))
+
+
+def extract_exe_icon_image(
+    exe_path: Optional[Union[str, Path]],
+    render_px: int = 64,
+    rounded: bool = True,
+) -> Optional[Image.Image]:
+    """從 Windows `.exe` / `.ico` 檔案擷取原生應用程式圖示並快取。"""
+    if not exe_path:
+        return None
+    p = Path(exe_path)
+    if not p.is_file():
+        return None
+    suffix = p.suffix.lower()
+    if suffix not in {".exe", ".ico", ".png"}:
+        return None
+    try:
+        mtime_ns = p.stat().st_mtime_ns
+    except OSError:
+        return None
+
+    cache_key = (str(p).lower(), mtime_ns, int(render_px), rounded)
+    if cache_key in _EXE_ICON_PIL_CACHE:
+        return _EXE_ICON_PIL_CACHE[cache_key]
+
+    img: Optional[Image.Image] = None
+    if suffix in {".ico", ".png"}:
+        try:
+            with Image.open(p) as raw:
+                img = raw.convert("RGBA").copy()
+        except Exception:
+            img = None
+    elif os.name == "nt":
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+        hicon = wintypes.HICON()
+        extracted = 0
+        try:
+            extracted = int(
+                user32.PrivateExtractIconsW(
+                    str(p),
+                    0,
+                    int(render_px),
+                    int(render_px),
+                    ctypes.byref(hicon),
+                    None,
+                    1,
+                    0,
+                )
+            )
+        except Exception:
+            extracted = 0
+
+        if (extracted <= 0 or not hicon.value):
+            try:
+                large = wintypes.HICON()
+                cnt = int(shell32.ExtractIconExW(str(p), 0, ctypes.byref(large), None, 1))
+                if cnt > 0 and large.value:
+                    hicon = large
+            except Exception:
+                pass
+
+        if hicon.value:
+            try:
+                img = _extract_hicon_to_pil(int(hicon.value))
+            finally:
+                try:
+                    user32.DestroyIcon(hicon)
+                except Exception:
+                    pass
+
+    if img is not None:
+        if img.size != (render_px, render_px):
+            img = img.resize((render_px, render_px), Image.Resampling.LANCZOS)
+        if rounded:
+            img = _apply_rounded_corners(img)
+
+    _EXE_ICON_PIL_CACHE[cache_key] = img
+    return img
+
+
+def has_game_app_icon(
+    game: str = "",
+    catalog_id: str = "",
+    executable_path: Optional[Union[str, Path]] = None,
+) -> bool:
+    """檢查該遊戲／工具是否具備全彩應用程式圖示（內建官方 App 圖示或有效 `.exe` 原生圖示）。"""
+    key = resolve_game_key(game, catalog_id)
+    if key != "generic" and _load_app_icon_image(key, 64, rounded=True) is not None:
+        return True
+    if executable_path and extract_exe_icon_image(executable_path, 64, rounded=True) is not None:
+        return True
+    return False
+
+
 def get_game_icon(
     game: str = "",
     catalog_id: str = "",
     size: int = 16,
     color: Optional[ColorSpec] = None,
+    executable_path: Optional[Union[str, Path]] = None,
+    rounded: bool = True,
 ) -> Optional[object]:
-    """取得對應遊戲的專屬識別徽章 `CTkImage`（預設使用該遊戲專屬 Flexoki 色系）。"""
+    """取得遊戲應用程式圖示 `CTkImage`：優先內建官方 App 圖示 → 自訂 `.exe` 原生圖示 → 線性備援徽章。"""
+    import customtkinter as ctk
+
     vis = get_game_visual(game, catalog_id)
+    render_px = min(128, max(32, int(size) * 2))
+
+    # 1) 內建 7 款官方遊戲 App 圖示（跨電腦、未安裝遊戲與模擬器遊戲皆完整顯示）
+    if vis.key != "generic":
+        app_cache_key = ("games_app", vis.key, int(size), bool(rounded))
+        if app_cache_key in _CTK_IMAGE_CACHE:
+            return _CTK_IMAGE_CACHE[app_cache_key]
+        app_img = _load_app_icon_image(vis.key, render_px, rounded=rounded)
+        if app_img is not None:
+            ctk_img = ctk.CTkImage(light_image=app_img, dark_image=app_img, size=(int(size), int(size)))
+            _CTK_IMAGE_CACHE[app_cache_key] = ctk_img
+            return ctk_img
+
+    # 2) 自訂遊戲／工具：自動擷取目標 `.exe` / `.ico` 原生應用程式圖示
+    if executable_path:
+        p = Path(executable_path)
+        if p.is_file():
+            try:
+                mtime_ns = p.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+            exe_cache_key = ("exe_app", str(p).lower(), mtime_ns, int(size), bool(rounded))
+            if exe_cache_key in _CTK_IMAGE_CACHE:
+                return _CTK_IMAGE_CACHE[exe_cache_key]
+            exe_img = extract_exe_icon_image(p, render_px=render_px, rounded=rounded)
+            if exe_img is not None:
+                ctk_img = ctk.CTkImage(light_image=exe_img, dark_image=exe_img, size=(int(size), int(size)))
+                _CTK_IMAGE_CACHE[exe_cache_key] = ctk_img
+                return ctk_img
+
+    # 3) 備援：既有限定色線性徽章
     use_color = color if color is not None else vis.accent
     return get_icon(vis.key, size=size, color=use_color, subdir="games_png")
 
@@ -229,4 +523,6 @@ def clear_cache() -> None:
     """清除快取（供測試或資源重載使用）。"""
     _MASK_CACHE.clear()
     _TINTED_PIL_CACHE.clear()
+    _APP_ICON_PIL_CACHE.clear()
+    _EXE_ICON_PIL_CACHE.clear()
     _CTK_IMAGE_CACHE.clear()

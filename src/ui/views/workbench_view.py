@@ -1,4 +1,4 @@
-﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.1.0）：
+﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.2.0-beta.2）：
 
 - 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、即時篩選、上下排序、Hover 回饋與佇列提示）
 - 中欄（TaskDetailPanel）：選中遊戲控制面板（快捷啟動模式切換、啟動每日、即時耗時與開啟頁面設定）
@@ -64,6 +64,7 @@ class WorkbenchView(ctk.CTkFrame):
             on_run_all=self._run_all_tasks,
             on_stop_all=self._stop_all,
             on_move=self._move_selected_task,
+            project_root=self.task_manager.project_root,
         )
         self.list_panel.grid(row=0, column=0, sticky="nsew", padx=(8, 4), pady=12)
 

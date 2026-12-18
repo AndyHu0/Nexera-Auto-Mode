@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+import sys
 import unittest
 
 from src.catalog import CATALOG_TOOLS
@@ -70,6 +73,34 @@ class TestIcons(unittest.TestCase):
         self.assertEqual(vis.soft_bg, theme.ACCENT_SOFT)
         img = icons._tint_mask("games_png", "generic", 32, "#BC5215")
         self.assertIsNotNone(img)
+        self.assertFalse(icons.has_game_app_icon("自訂未知遊戲", ""))
+
+    def test_all_catalog_games_load_official_app_icons_with_rounded_corners(self) -> None:
+        for tool in CATALOG_TOOLS:
+            with self.subTest(tool=tool.id, game=tool.game):
+                key = icons.resolve_game_key(tool.game, tool.id)
+                self.assertTrue(icons.has_game_app_icon(tool.game, tool.id))
+                img = icons._load_app_icon_image(key, 64, rounded=True)
+                self.assertIsNotNone(img, f"Missing official app icon: {key}")
+                assert img is not None
+                self.assertEqual(img.size, (64, 64))
+                self.assertEqual(img.mode, "RGBA")
+                # 確認四角經圓角裁切為透明、中心為不透明全彩影像
+                self.assertEqual(img.getpixel((0, 0))[3], 0)
+                self.assertGreater(img.getpixel((32, 32))[3], 200)
+
+    def test_extract_exe_icon_image_from_windows_executable(self) -> None:
+        if os.name != "nt":
+            return
+        sample_exe = Path(sys.executable)
+        self.assertTrue(sample_exe.is_file())
+        img = icons.extract_exe_icon_image(sample_exe, render_px=48, rounded=True)
+        self.assertIsNotNone(img)
+        assert img is not None
+        self.assertEqual(img.size, (48, 48))
+        self.assertEqual(img.mode, "RGBA")
+        self.assertGreater(img.getchannel("A").getextrema()[1], 0)
+        self.assertIsNone(icons.extract_exe_icon_image(Path("nonexistent_app_12345.exe")))
 
 
 if __name__ == "__main__":

@@ -329,7 +329,7 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
         self.game_badge = theme.FlatLabel(
             self,
             text=f" {self.tool.game} ",
-            image=icons.get_game_icon(self.tool.game, self.tool.id, size=14),
+            image=icons.get_game_icon(self.tool.game, self.tool.id, size=16),
             compound="left",
             font=(theme.FONT_FAMILY, 10, "bold"),
             fg_color=vis.soft_bg,
@@ -485,7 +485,7 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
         self.select_check.set_accent_color(theme.ACCENT)
         vis = icons.get_game_visual(self.tool.game, self.tool.id)
         self.game_badge.configure(
-            image=icons.get_game_icon(self.tool.game, self.tool.id, size=14),
+            image=icons.get_game_icon(self.tool.game, self.tool.id, size=16),
             fg_color=vis.soft_bg,
             text_color=vis.accent,
         )

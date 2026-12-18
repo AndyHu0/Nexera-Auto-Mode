@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable, Optional
 import customtkinter as ctk
 
@@ -19,6 +20,7 @@ class GameListRow(ctk.CTkFrame):
         status: TaskStatus,
         selected: bool,
         on_select: Callable[[str], None],
+        project_root: Optional[Path] = None,
     ) -> None:
         row_bg = theme.BG_ROW_SELECTED if selected else theme.BG_CARD
         super().__init__(
@@ -30,6 +32,7 @@ class GameListRow(ctk.CTkFrame):
         )
         self.task = task
         self.on_select = on_select
+        self._project_root = project_root
         self._status = status
         self._selected = selected
         self._hovered = False
@@ -37,15 +40,19 @@ class GameListRow(ctk.CTkFrame):
         self.grid_columnconfigure(1, weight=1)
 
         vis = icons.get_game_visual(task.game, task.catalog_id)
+        exe_path = task.resolved_executable_path(base_dir=self._project_root)
+        self._has_app_icon = icons.has_game_app_icon(task.game, task.catalog_id, executable_path=exe_path)
+        icon_size = 26 if self._has_app_icon else 16
+        icon_fg = row_bg if self._has_app_icon else vis.soft_bg
         self.game_icon_lbl = ctk.CTkLabel(
             self,
             text="",
-            image=icons.get_game_icon(task.game, task.catalog_id, size=16),
+            image=icons.get_game_icon(task.game, task.catalog_id, size=icon_size, executable_path=exe_path),
             width=26,
             height=26,
-            corner_radius=7,
+            corner_radius=0 if self._has_app_icon else 7,
             bg_color=row_bg,
-            fg_color=vis.soft_bg,
+            fg_color=icon_fg,
             cursor="hand2",
         )
         self.game_icon_lbl.grid(row=0, column=0, rowspan=2, padx=(8, 8), pady=7)
@@ -111,7 +118,7 @@ class GameListRow(ctk.CTkFrame):
             border_width=1 if self._selected else 0,
             border_color=theme.ACCENT if self._selected else theme.BORDER_CARD,
         )
-        self.game_icon_lbl.configure(bg_color=row_bg)
+        self.game_icon_lbl.configure(bg_color=row_bg, fg_color=row_bg if self._has_app_icon else icons.get_game_visual(self.task.game, self.task.catalog_id).soft_bg)
         self.dot.configure(fg_color=row_bg)
         self.game_lbl.configure(fg_color=row_bg)
         self.sub_lbl.configure(fg_color=row_bg)
@@ -135,9 +142,14 @@ class GameListRow(ctk.CTkFrame):
     def update_task(self, task: TaskConfig, status: TaskStatus) -> None:
         self.task = task
         vis = icons.get_game_visual(task.game, task.catalog_id)
+        exe_path = task.resolved_executable_path(base_dir=self._project_root)
+        self._has_app_icon = icons.has_game_app_icon(task.game, task.catalog_id, executable_path=exe_path)
+        icon_size = 26 if self._has_app_icon else 16
+        row_bg = theme.BG_ROW_SELECTED if self._selected else (theme.BG_CARD_ALT if self._hovered else theme.BG_CARD)
         self.game_icon_lbl.configure(
-            image=icons.get_game_icon(task.game, task.catalog_id, size=16),
-            fg_color=vis.soft_bg,
+            image=icons.get_game_icon(task.game, task.catalog_id, size=icon_size, executable_path=exe_path),
+            corner_radius=0 if self._has_app_icon else 7,
+            fg_color=row_bg if self._has_app_icon else vis.soft_bg,
         )
         self.game_lbl.configure(text=theme.truncate_display_width(task.game, 18))
         self.update_status(status)
@@ -163,6 +175,7 @@ class GameListPanel(ctk.CTkFrame):
         on_run_all: Callable[[], None],
         on_stop_all: Callable[[], None],
         on_move: Optional[Callable[[int], None]] = None,
+        project_root: Optional[Path] = None,
     ) -> None:
         super().__init__(
             parent,
@@ -175,6 +188,7 @@ class GameListPanel(ctk.CTkFrame):
         self.on_select = on_select
         self.on_open_hub = on_open_hub
         self._on_move = on_move
+        self._project_root = project_root
         self.rows: dict[str, GameListRow] = {}
         self._ordered_tasks: list[TaskConfig] = []
         self._selected_task_id: Optional[str] = None
@@ -451,6 +465,7 @@ class GameListPanel(ctk.CTkFrame):
                     status=status,
                     selected=is_selected,
                     on_select=self.on_select,
+                    project_root=self._project_root,
                 )
                 self.rows[task.id] = row
 
