@@ -391,6 +391,23 @@ class TestAtomicUpgrade(unittest.TestCase):
         self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
         self._no_leftovers()
 
+    def test_installer_only_exe_release_is_refused_before_download(self) -> None:
+        """僅提供 *-setup-*.exe 安裝程式的 Release 必須在下載前拒絕，且不得動到既有安裝。"""
+        install_dir = self._seed_v1()
+        setup_exe = self.tmp / "ok-ef-win32-Global-setup-v2.0.44.exe"
+        setup_exe.write_bytes(b"MZ-installer")
+        asset = ReleaseAsset(setup_exe.name, "https://example/setup", 100)
+
+        with patch.object(self.installer, "_download_file") as download:
+            with self.assertRaises(RuntimeError) as ctx:
+                self.installer.install_from_release(
+                    self.tool, self.release, asset, lambda _t, _r: None, threading.Event()
+                )
+        download.assert_not_called()
+        self.assertIn("安裝程式", str(ctx.exception))
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+        self._no_leftovers()
+
     def test_running_tool_blocks_upgrade_before_download(self) -> None:
         install_dir = self._seed_v1()
         v2 = self._make_zip("v2.zip", {"BetterGI.exe": "v2"})

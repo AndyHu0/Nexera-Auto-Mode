@@ -816,6 +816,12 @@ class ToolInstaller:
         任何一步失敗，既有的舊版目錄都維持原樣。
         """
         install_dir = self.tool_dir(tool.id)
+        # 僅提供 .exe 的 Release（如 ok-end-field 的 *-setup-*.exe）是安裝程式，不是可攜式程式；
+        # 直接複製會把安裝程式當成主程式註冊，因此在下載前就明確拒絕，既有安裝不受影響。
+        if asset.name.lower().endswith(".exe"):
+            raise RuntimeError(
+                f"{tool.name} 此版本只提供安裝程式（{asset.name}），本整合器目前無法自動安裝，已保留舊版、未做任何變更。"
+            )
         try:
             download_url = apply_github_proxy(asset.download_url, github_proxy)
         except ValueError as exc:
