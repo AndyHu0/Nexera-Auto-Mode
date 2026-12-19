@@ -57,7 +57,7 @@ def send_discord_webhook(
         data=data,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "GachaScriptHub/1.0",
+            "User-Agent": "Nexora",
         },
         method="POST",
     )
@@ -93,7 +93,7 @@ def send_telegram_message(
         data=data,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "GachaScriptHub/1.0",
+            "User-Agent": "Nexora",
         },
         method="POST",
     )

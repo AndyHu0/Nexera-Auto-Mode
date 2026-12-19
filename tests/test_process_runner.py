@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import psutil
 
-from src.core.process_runner import build_command, split_arguments
+from src.core.process_runner import ProcessRunner, build_command, split_arguments
 from src.core.task_manager import TaskManager
 from src.models import AppSettings, LogLevel, TaskConfig, TaskStatus
 from src.storage import ConfigStorage
@@ -187,6 +187,70 @@ class TestProcessRunnerAndTaskManager(unittest.TestCase):
             )
             lines = order_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines, ["1-start", "1-end", "2-start", "2-end"])
+
+
+class TestRunnerRobustness(unittest.TestCase):
+    def _make_runner(self, script: Path, finished: list) -> ProcessRunner:
+        task = TaskConfig(
+            name="Robust",
+            game="測試",
+            tool_type="python",
+            executable_path=str(script),
+            python_interpreter=sys.executable,
+        )
+        return ProcessRunner(
+            task,
+            on_log=lambda *_a, **_k: None,
+            on_finish=lambda code, stopped, timed_out, elapsed: finished.append((code, stopped, timed_out)),
+        )
+
+    def test_stop_requested_before_pid_is_available_still_kills_process(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "sleepy.py"
+            script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+            finished: list = []
+            runner = self._make_runner(script, finished)
+            runner.stop()  # PID 尚未取得時就要求停止
+            t0 = time.time()
+            runner.start()
+            self.assertTrue(_wait_until(lambda: bool(finished), timeout=10.0))
+            self.assertLess(time.time() - t0, 10.0)
+            self.assertTrue(finished[0][1])  # stopped flag
+
+    def test_grandchild_holding_pipe_does_not_block_finish(self) -> None:
+        # 孫進程仍在執行時會佔用工作目錄，Windows 無法立即刪除暫存目錄，故忽略清理錯誤。
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            script = Path(tmp) / "spawner.py"
+            script.write_text(
+                "import subprocess, sys\n"
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])\n"
+                "print('parent-done', flush=True)\n",
+                encoding="utf-8",
+            )
+            finished: list = []
+            runner = self._make_runner(script, finished)
+            t0 = time.time()
+            runner.start()
+            self.assertTrue(_wait_until(lambda: bool(finished), timeout=4.5))
+            self.assertLess(time.time() - t0, 4.5)
+            self.assertEqual(finished[0][0], 0)
+
+    def test_stop_all_with_wait_returns_after_process_tree_is_gone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            script = tmp_path / "long.py"
+            script.write_text("import time\nprint('up', flush=True)\ntime.sleep(60)\n", encoding="utf-8")
+            mgr = TaskManager(ConfigStorage(tmp_path / "config"), AppSettings())
+            task = mgr.add_task(
+                TaskConfig(name="長任務", game="測試", tool_type="python", executable_path=str(script), python_interpreter=sys.executable)
+            )
+            mgr.start_task(task.id)
+            self.assertTrue(_wait_until(lambda: mgr.get_status(task.id) == TaskStatus.RUNNING))
+            self.assertTrue(_wait_until(lambda: any(e.message == "up" for e in mgr.get_logs(task.id)), timeout=8.0))
+            pid = mgr._runners[task.id].pid
+            self.assertIsNotNone(pid)
+            self.assertTrue(mgr.stop_all(wait_timeout=10.0))
+            self.assertFalse(psutil.pid_exists(pid) and psutil.Process(pid).is_running())
 
 
 if __name__ == "__main__":

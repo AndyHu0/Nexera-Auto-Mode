@@ -415,7 +415,12 @@ class TaskManager:
         threading.Thread(target=runner.stop, name=f"Stop-{task_id}", daemon=True).start()
         return True
 
-    def stop_all(self) -> None:
+    def stop_all(self, wait_timeout: float = 0.0) -> bool:
+        """停止所有排隊與執行中的任務。
+
+        wait_timeout > 0 時會阻塞等待進程樹確實結束（含收尾清理），供關閉程式前使用；
+        回傳是否在期限內全部結束（不等待時恆為 True）。
+        """
         self._cooldown_cancel.set()
         with self._lock:
             self._cooldown_until = 0.0
@@ -436,8 +441,23 @@ class TaskManager:
                 self._set_status_locked(tid, TaskStatus.STOPPING)
             self._emit("queue", queue=[])
 
+        stop_threads: list[threading.Thread] = []
         for tid, runner in runners:
-            threading.Thread(target=runner.stop, name=f"StopAll-{tid}", daemon=True).start()
+            t = threading.Thread(target=runner.stop, name=f"StopAll-{tid}", daemon=True)
+            t.start()
+            stop_threads.append(t)
+
+        if wait_timeout <= 0:
+            return True
+
+        deadline = time.monotonic() + wait_timeout
+        for t in stop_threads:
+            t.join(max(0.0, deadline - time.monotonic()))
+        all_done = not any(t.is_alive() for t in stop_threads)
+        for _, runner in runners:
+            if not runner.join(max(0.0, deadline - time.monotonic())):
+                all_done = False
+        return all_done
 
     # ------------------------------------------------------------------
     # 內部狀態機與回呼

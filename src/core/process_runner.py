@@ -18,6 +18,9 @@ from src.core.log_tailer import LogTailer, decode_bytes
 from src.models import LogLevel, TaskConfig, resolve_portable_path
 from src.utils.win_admin import is_admin, launch_elevated_detached
 
+# 主進程結束後，等待輸出讀取執行緒吐完管道殘餘資料的上限秒數。
+_READER_DRAIN_TIMEOUT_SEC = 2.0
+
 
 def split_arguments(arguments: str) -> list[str]:
     """安全切分 Windows 啟動參數，保留路徑中的反斜線。"""
@@ -196,6 +199,7 @@ class ProcessRunner:
         self._watchdog_timer: Optional[threading.Timer] = None
         self._stop_requested = False
         self._timed_out = False
+        self._output_detached = False
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
 
@@ -211,6 +215,26 @@ class ProcessRunner:
             daemon=True,
         )
         self._thread.start()
+
+    def _pump_stdout(self, stream) -> None:
+        """獨立執行緒讀取子進程 stdout；EOF 即結束，不做忙迴圈。"""
+        try:
+            for raw_line in iter(stream.readline, b""):
+                if self._output_detached:
+                    break
+                decoded = decode_bytes(raw_line).rstrip("\r\n")
+                if decoded:
+                    self.on_log(decoded, "stdout", None)
+        except (OSError, ValueError):
+            pass
+
+    def join(self, timeout: Optional[float] = None) -> bool:
+        """等待執行緒結束；回傳是否已結束（未啟動視為已結束）。"""
+        thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
 
     def stop(self) -> None:
         self._stop_requested = True
@@ -339,27 +363,40 @@ class ProcessRunner:
             )
             with self._lock:
                 self._proc = proc
+                stop_before_start = self._stop_requested
             self.on_log(f"進程已啟動 (PID: {proc.pid})", "system", LogLevel.SYSTEM)
-            self._start_watchdog()
+            if stop_before_start:
+                # 使用者在 PID 尚未取得時已按下停止，stop() 當時找不到進程，這裡補上中止。
+                self.on_log(f"偵測到啟動前已要求停止，立即中止進程樹 (PID: {proc.pid})...", "system", LogLevel.SYSTEM)
+                terminate_process_tree(proc.pid)
+            else:
+                self._start_watchdog()
 
             assert proc.stdout is not None
-            try:
-                while True:
-                    raw_line = proc.stdout.readline()
-                    if not raw_line:
-                        if proc.poll() is not None:
-                            break
-                        continue
-                    decoded = decode_bytes(raw_line).rstrip("\r\n")
-                    if decoded:
-                        self.on_log(decoded, "stdout", None)
-            finally:
+            reader = threading.Thread(
+                target=self._pump_stdout,
+                args=(proc.stdout,),
+                name=f"Reader-{self.task.id}",
+                daemon=True,
+            )
+            reader.start()
+
+            exit_code = proc.wait()
+            # 主進程結束後給 reader 一點時間吐完管道內剩餘輸出；
+            # 若孫進程仍握著管道，不再等待，避免任務永遠卡在 RUNNING。
+            reader.join(timeout=_READER_DRAIN_TIMEOUT_SEC)
+            if reader.is_alive():
+                self._output_detached = True
+                self.on_log(
+                    "主進程已結束，但仍有子進程持有輸出管道，已停止擷取後續輸出。",
+                    "system",
+                    LogLevel.WARNING,
+                )
+            else:
                 try:
                     proc.stdout.close()
                 except OSError:
                     pass
-
-            exit_code = proc.wait()
         except OSError as exc:
             self._cancel_watchdog()
             if getattr(exc, "winerror", None) == 740:

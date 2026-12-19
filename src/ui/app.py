@@ -1,4 +1,4 @@
-﻿"""Nexora V1.2.0-beta.5 主視窗框架：緊湊視窗尺寸、大字體易讀 UI、官方遊戲應用程式圖示與可開關日誌面板。"""
+﻿"""Nexora V1.2.0-beta.6 主視窗框架：緊湊視窗尺寸、大字體易讀 UI、官方遊戲應用程式圖示與可開關日誌面板。"""
 
 from __future__ import annotations
 
@@ -24,8 +24,11 @@ from src.utils.win_admin import relaunch_as_admin
 
 logger = logging.getLogger(__name__)
 
+# 關閉程式／重啟前，等待任務進程樹結束的上限秒數。
+_CLOSE_WAIT_TIMEOUT_SEC = 6.0
+
 APP_NAME = "Nexora"
-APP_VERSION = "V1.2.0-beta.5"
+APP_VERSION = "V1.2.0-beta.6"
 
 SIDEBAR_EXPANDED_WIDTH = 176
 SIDEBAR_COLLAPSED_WIDTH = 56
@@ -599,7 +602,7 @@ class App(ctk.CTk):
                 parent=self,
             ):
                 return
-            self.task_manager.stop_all()
+            self.task_manager.stop_all(wait_timeout=_CLOSE_WAIT_TIMEOUT_SEC)
 
         entry_script = self.project_root / "main.py"
         if relaunch_as_admin(entry_script):
@@ -684,7 +687,11 @@ class App(ctk.CTk):
                 parent=self,
             ):
                 return
-            self.task_manager.stop_all()
+            # 先停排程，避免等待期間又派發新任務；再等進程樹確實結束，
+            # 否則主程式結束時背景停止執行緒會被直接砍掉，工具／遊戲會繼續執行。
+            self.scheduler.stop()
+            if not self.task_manager.stop_all(wait_timeout=_CLOSE_WAIT_TIMEOUT_SEC):
+                logger.warning("關閉程式時有任務在 %.0f 秒內未能完全結束。", _CLOSE_WAIT_TIMEOUT_SEC)
 
         try:
             self.settings.window_geometry = self.geometry()

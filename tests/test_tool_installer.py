@@ -253,5 +253,60 @@ class TestToolCatalogAndInstaller(unittest.TestCase):
             self.assertEqual(build_command(migrated, base_dir=root, mode_label=gui_mode.label)[1:], [])
 
 
+
+class TestExtractionSafety(unittest.TestCase):
+    def test_zip_slip_with_similar_prefix_dir_is_rejected(self) -> None:
+        from src.core.tool_installer import extract_archive
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "evil.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("../staging_evil/pwn.txt", "x")
+            dest = root / "staging"
+            with self.assertRaises(RuntimeError):
+                extract_archive(archive, dest)
+            self.assertFalse((root / "staging_evil" / "pwn.txt").exists())
+
+    def test_zip_with_absolute_or_drive_path_is_rejected(self) -> None:
+        from src.core.tool_installer import extract_archive
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for evil in ("C:/Windows/pwn.txt", "/pwn.txt"):
+                archive = root / "evil.zip"
+                with zipfile.ZipFile(archive, "w") as zf:
+                    zf.writestr(evil, "x")
+                with self.assertRaises(RuntimeError):
+                    extract_archive(archive, root / "dest")
+
+    def test_normal_zip_still_extracts(self) -> None:
+        from src.core.tool_installer import extract_archive
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "ok.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("Tool/Tool.exe", "x")
+                zf.writestr("Tool/data/a.txt", "y")
+            extract_archive(archive, root / "dest")
+            self.assertTrue((root / "dest" / "Tool" / "Tool.exe").is_file())
+
+    def test_7z_with_parent_traversal_is_rejected(self) -> None:
+        from src.core.tool_installer import extract_archive
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "evil.7z"
+            payload = root / "payload.txt"
+            payload.write_text("x", encoding="utf-8")
+            with py7zr.SevenZipFile(archive, "w") as zf:
+                zf.write(payload, "../escaped_7z/pwn.txt")
+            dest = root / "dest"
+            with self.assertRaises(RuntimeError):
+                extract_archive(archive, dest)
+            self.assertFalse((root / "escaped_7z").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

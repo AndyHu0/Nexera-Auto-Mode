@@ -78,7 +78,7 @@ def _github_get_json(url: str, timeout: float = 15.0) -> object:
         url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "GachaScriptHub/1.0",
+            "User-Agent": "Nexora",
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -182,14 +182,80 @@ def apply_github_proxy(url: str, proxy_prefix: str) -> str:
     return f"{prefix}{url}"
 
 
-def _safe_extract_zip(archive_path: Path, dest_dir: Path) -> None:
+_REPARSE_POINT_ATTR = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT（symlink／junction）
+
+
+def _validate_member_names(names: list[str], dest_dir: Path) -> None:
+    """解壓前驗證所有條目名稱，拒絕絕對路徑、磁碟機代號與 .. 越界（含名稱相似的同層目錄）。"""
     dest_resolved = dest_dir.resolve()
+    for raw in names:
+        name = raw.replace("\\", "/")
+        if not name:
+            continue
+        if name.startswith("/") or (len(name) >= 2 and name[1] == ":"):
+            raise RuntimeError(f"壓縮檔包含不安全路徑：{raw}")
+        try:
+            target = (dest_resolved / name).resolve()
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"壓縮檔包含無法解析的路徑：{raw}") from exc
+        if target != dest_resolved and not target.is_relative_to(dest_resolved):
+            raise RuntimeError(f"壓縮檔包含不安全路徑：{raw}")
+
+
+def _reject_links(dest_dir: Path) -> None:
+    """解壓後檢查是否含 symlink／junction，避免後續複製或刪除時被導向目錄外。"""
+    for root, dirs, files in os.walk(dest_dir):
+        for name in (*dirs, *files):
+            path = Path(root) / name
+            try:
+                attrs = getattr(path.lstat(), "st_file_attributes", 0)
+            except OSError:
+                continue
+            if path.is_symlink() or attrs & _REPARSE_POINT_ATTR:
+                raise RuntimeError(f"壓縮檔包含連結檔，已拒絕安裝：{path.relative_to(dest_dir)}")
+
+
+def _safe_extract_zip(archive_path: Path, dest_dir: Path) -> None:
     with zipfile.ZipFile(archive_path, "r") as zf:
-        for member in zf.infolist():
-            target = (dest_dir / member.filename).resolve()
-            if not str(target).startswith(str(dest_resolved)):
-                raise RuntimeError(f"壓縮檔包含不安全路徑：{member.filename}")
+        _validate_member_names([m.filename for m in zf.infolist()], dest_dir)
         zf.extractall(dest_dir)
+
+
+def _list_7z_names(seven_z: str, archive_path: Path, creationflags: int) -> list[str]:
+    """以 `7z l -slt` 列出壓縮檔內所有條目路徑（供解壓前驗證）。"""
+    res = subprocess.run(
+        [seven_z, "l", "-slt", "-sccUTF-8", str(archive_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=creationflags,
+        check=False,
+    )
+    if res.returncode != 0:
+        err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"列出條目失敗({res.returncode}): {err_out[:180]}")
+    names: list[str] = []
+    in_entries = False
+    for line in res.stdout.decode("utf-8", errors="replace").splitlines():
+        if line.startswith("----------"):
+            in_entries = True
+            continue
+        if in_entries and line.startswith("Path = "):
+            names.append(line[len("Path = "):])
+    return names
+
+
+def _list_tar_names(tar_exe: str, archive_path: Path, creationflags: int) -> list[str]:
+    res = subprocess.run(
+        [tar_exe, "-tf", str(archive_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=creationflags,
+        check=False,
+    )
+    if res.returncode != 0:
+        err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"列出條目失敗({res.returncode}): {err_out[:180]}")
+    return [ln for ln in res.stdout.decode("utf-8", errors="replace").splitlines() if ln]
 
 
 def find_bundled_7z_binary() -> Optional[str]:
@@ -230,42 +296,59 @@ def _extract_7z(archive_path: Path, dest_dir: Path) -> None:
 
     seven_z = find_bundled_7z_binary()
     if seven_z:
-        res = subprocess.run(
-            [seven_z, "x", str(archive_path), f"-o{dest_dir}", "-y", "-bso0", "-bsp0"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            creationflags=creationflags,
-            check=False,
-        )
-        if res.returncode == 0:
-            return
-        err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
-        errors.append(f"7z({res.returncode}): {err_out[:180]}")
+        try:
+            _validate_member_names(_list_7z_names(seven_z, archive_path, creationflags), dest_dir)
+        except RuntimeError as exc:
+            if "不安全路徑" in str(exc) or "無法解析" in str(exc):
+                raise
+            errors.append(f"7z: {exc}")
+        else:
+            res = subprocess.run(
+                [seven_z, "x", str(archive_path), f"-o{dest_dir}", "-y", "-bso0", "-bsp0"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=creationflags,
+                check=False,
+            )
+            if res.returncode == 0:
+                return
+            err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
+            errors.append(f"7z({res.returncode}): {err_out[:180]}")
 
     # 回退 1：純 Python py7zr
     try:
         import py7zr
 
         with py7zr.SevenZipFile(archive_path, mode="r") as zf:
+            _validate_member_names(list(zf.getnames()), dest_dir)
             zf.extractall(path=dest_dir)
         return
+    except RuntimeError:
+        raise
     except Exception as exc:
         errors.append(f"py7zr: {exc}")
 
     # 回退 2：Windows 10/11 內建 tar.exe
     tar_exe = shutil.which("tar")
     if tar_exe:
-        res = subprocess.run(
-            [tar_exe, "-xf", str(archive_path), "-C", str(dest_dir)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            creationflags=creationflags,
-            check=False,
-        )
-        if res.returncode == 0:
-            return
-        err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
-        errors.append(f"tar({res.returncode}): {err_out[:180]}")
+        try:
+            _validate_member_names(_list_tar_names(tar_exe, archive_path, creationflags), dest_dir)
+        except RuntimeError as exc:
+            if "不安全路徑" in str(exc) or "無法解析" in str(exc):
+                raise
+            errors.append(f"tar: {exc}")
+        else:
+            res = subprocess.run(
+                [tar_exe, "-xf", str(archive_path), "-C", str(dest_dir)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=creationflags,
+                check=False,
+            )
+            if res.returncode == 0:
+                return
+            err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
+            errors.append(f"tar({res.returncode}): {err_out[:180]}")
 
     raise RuntimeError(f"無法解壓 .7z 壓縮檔（{'；'.join(errors)}）。")
 
@@ -279,8 +362,10 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> None:
         _extract_7z(archive_path, dest_dir)
     elif suffix == ".exe":
         shutil.copy2(archive_path, dest_dir / archive_path.name)
+        return
     else:
         raise RuntimeError(f"不支援的檔案格式：{archive_path.name}")
+    _reject_links(dest_dir)
 
 
 def flatten_single_root_dir(dest_dir: Path) -> None:
@@ -411,7 +496,7 @@ class ToolInstaller:
         on_progress: Callable[[str, float], None],
         cancel_event: threading.Event,
     ) -> None:
-        req = urllib.request.Request(url, headers={"User-Agent": "GachaScriptHub/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Nexora"})
         with urllib.request.urlopen(req, timeout=30) as resp:
             total = int(resp.headers.get("Content-Length") or 0)
             downloaded = 0
