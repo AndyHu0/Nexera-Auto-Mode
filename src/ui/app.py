@@ -1,4 +1,4 @@
-﻿"""Nexora V1.2.0-beta.7 主視窗框架：更緊湊的預設視窗、日誌置於詳情面板下方、官方遊戲應用程式圖示與可開關日誌面板。"""
+﻿"""Nexora V1.2.0-beta.8 主視窗框架：更緊湊的預設視窗、日誌置於詳情面板下方、原子化安全升級、官方遊戲應用程式圖示與可開關日誌面板。"""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 _CLOSE_WAIT_TIMEOUT_SEC = 6.0
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.2.0-beta.7"
+APP_VERSION = "V1.2.0-beta.8"
 
 SIDEBAR_EXPANDED_WIDTH = 176
 SIDEBAR_COLLAPSED_WIDTH = 56
@@ -63,6 +63,9 @@ class App(ctk.CTk):
 
         self.task_manager = TaskManager(self.storage, self.settings, project_root=self.project_root)
         self.tool_installer = ToolInstaller(self.project_root, self.task_manager)
+        # 上次升級若被中斷（斷電、強制關閉），清除殘留暫存區並還原舊版
+        for note in self.tool_installer.recover_interrupted_installs():
+            logger.warning("工具安裝復原：%s", note)
         self.machine_profiles = MachineProfileManager(self.storage.config_dir, self.project_root)
         # 跨電腦隨身啟動時，自動套用這台電腦的遊戲主程式路徑紀錄
         try:

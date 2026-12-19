@@ -11,7 +11,7 @@
 ## 核心功能
 
 1. **開源工具中心（直接整合 7 款遊戲、8 大開源項目）**
-   - 內建官方 GitHub Release 一鍵下載安裝（支援 `.zip` 與 `.7z` 自動解壓）、版本比對與一鍵升級（自動保留 `config` / `data` / `User` 等使用者設定檔）。
+   - 內建官方 GitHub Release 一鍵下載安裝（支援 `.zip` 與 `.7z` 自動解壓）、版本比對與一鍵升級（自動保留 `config` / `data` / `User` 等使用者設定檔）。升級採「先在暫存區驗證、通過才原子切換」，失敗會自動保留舊版；下載後會以 GitHub 提供的 SHA-256 驗證完整性，工具執行中或磁碟空間不足時會拒絕升級。
    - 整合清單：
      - **原神**：BetterGI (`babalae/better-genshin-impact`)
      - **崩壞：星穹鐵道**：三月七小助手 (`moesnow/March7thAssistant`)
@@ -34,10 +34,10 @@
 
 ## 搬移至另一台電腦（免安裝 Python）
 
-已使用 PyInstaller 打包為單一獨立執行檔：[`dist\Nexora_V1.2.0-beta.7.exe`](dist/Nexora_V1.2.0-beta.7.exe)（含內建 `7zr.exe` 解壓引擎與 7 款遊戲官方應用程式圖示）。
+已使用 PyInstaller 打包為單一獨立執行檔：[`dist\Nexora_V1.2.0-beta.8.exe`](dist/Nexora_V1.2.0-beta.8.exe)（含內建 `7zr.exe` 解壓引擎與 7 款遊戲官方應用程式圖示）。
 
-1. 若想**整包帶走已預裝好的開源工具**，直接複製整個 `dist\` 資料夾（含 `Nexora_V1.2.0-beta.7.exe`、`config/`、`tools/`）到另一台 Windows 電腦即可雙擊使用；或只複製 `Nexora_V1.2.0-beta.7.exe` 到新電腦再開設定頁的「開源工具中心」勾選批次下載。
-2. 直接雙擊 `Nexora_V1.2.0-beta.7.exe` 即可使用（已內建系統管理員權限請求，不需安裝 Python 或 7-Zip）；程式會自動在 `.exe` 同目錄維護 `config/` 與 `logs/`。
+1. 若想**整包帶走已預裝好的開源工具**，直接複製整個 `dist\` 資料夾（含 `Nexora_V1.2.0-beta.8.exe`、`config/`、`tools/`）到另一台 Windows 電腦即可雙擊使用；或只複製 `Nexora_V1.2.0-beta.8.exe` 到新電腦再開設定頁的「開源工具中心」勾選批次下載。
+2. 直接雙擊 `Nexora_V1.2.0-beta.8.exe` 即可使用（已內建系統管理員權限請求，不需安裝 Python 或 7-Zip）；程式會自動在 `.exe` 同目錄維護 `config/` 與 `logs/`。
 3. 可於左下角「**設定**」分頁調整外觀配色、跨遊戲冷卻秒數、開源工具更新與 Discord / Telegram 通知（皆支援自動存檔與一鍵測試），並於每張卡片「編輯」調整 Watchdog 超時上限與殘留進程清理清單。
 4. 若您未來修改了原始碼並想重新打包，雙擊 [`build_exe.bat`](build_exe.bat) 即可重新產出對應版本的 `dist\Nexora_<版本號>.exe` 與 `dist\change_<版本號>.md`。
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 import shutil
 import tempfile
@@ -16,13 +17,18 @@ from src.catalog import CATALOG_BY_ID, CATALOG_TOOLS
 from src.core.process_runner import build_command
 from src.core.task_manager import TaskManager
 from src.core.tool_installer import (
+    BACKUP_SUFFIX,
+    STAGING_SUFFIX,
     ReleaseAsset,
     ReleaseInfo,
     ToolInstaller,
     extract_archive,
     filter_and_sort_assets,
+    apply_github_proxy,
     find_bundled_7z_binary,
     flatten_single_root_dir,
+    is_newer_version,
+    _parse_digest,
 )
 from src.models import AppSettings, TaskConfig
 from src.storage import ConfigStorage
@@ -306,6 +312,199 @@ class TestExtractionSafety(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 extract_archive(archive, dest)
             self.assertFalse((root / "escaped_7z").exists())
+
+
+class TestAtomicUpgrade(unittest.TestCase):
+    """升級改為「暫存區驗證通過後才原子切換」：任何失敗都不得動到既有安裝。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.root = self.tmp / "hub"
+        self.root.mkdir()
+        mgr = TaskManager(ConfigStorage(self.root / "config"), AppSettings(), project_root=self.root)
+        self.installer = ToolInstaller(self.root, mgr)
+        self.tool = CATALOG_BY_ID["bettergi"]
+        self.release = ReleaseInfo(self.tool.repo, "v2.0", "v2.0", "2026-11-30", self.tool.homepage, False, ())
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _make_zip(self, name: str, files: dict[str, str]) -> Path:
+        path = self.tmp / name
+        with zipfile.ZipFile(path, "w") as zf:
+            for rel, text in files.items():
+                zf.writestr(rel, text)
+        return path
+
+    def _install(self, archive: Path, sha256: str = "", cancel: threading.Event | None = None):
+        asset = ReleaseAsset(archive.name, "https://example/x", 100, sha256=sha256)
+
+        def _fake_download(url, dest_file, on_progress, cancel_event):
+            shutil.copy2(archive, dest_file)
+
+        with patch.object(self.installer, "_download_file", side_effect=_fake_download):
+            return self.installer.install_from_release(
+                self.tool, self.release, asset, lambda _t, _r: None, cancel or threading.Event()
+            )
+
+    def _seed_v1(self) -> Path:
+        self._install(self._make_zip("v1.zip", {"BetterGI.exe": "v1", "User/config.json": "mine"}))
+        return self.root / "tools" / "bettergi"
+
+    def _no_leftovers(self) -> None:
+        names = [p.name for p in (self.root / "tools").iterdir()]
+        self.assertFalse([n for n in names if n.endswith((STAGING_SUFFIX, BACKUP_SUFFIX))], names)
+
+    def test_archive_without_executable_keeps_old_install(self) -> None:
+        install_dir = self._seed_v1()
+        bad = self._make_zip("bad.zip", {"readme.txt": "no exe here"})
+        with self.assertRaises(RuntimeError):
+            self._install(bad)
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+        self.assertEqual((install_dir / "User" / "config.json").read_text(encoding="utf-8"), "mine")
+        self._no_leftovers()
+
+    def test_registration_failure_rolls_back_to_old_version(self) -> None:
+        install_dir = self._seed_v1()
+        v2 = self._make_zip("v2.zip", {"BetterGI.exe": "v2"})
+        with patch.object(self.installer, "_register_catalog_task", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self._install(v2)
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+        self.assertEqual((install_dir / "User" / "config.json").read_text(encoding="utf-8"), "mine")
+        self._no_leftovers()
+
+    def test_failed_swap_restores_old_directory(self) -> None:
+        install_dir = self._seed_v1()
+        v2 = self._make_zip("v2.zip", {"BetterGI.exe": "v2"})
+        real_rename = Path.rename
+
+        def _flaky_rename(self_path, target):
+            if self_path.name.endswith(STAGING_SUFFIX):
+                raise PermissionError("locked")
+            return real_rename(self_path, target)
+
+        with patch.object(Path, "rename", _flaky_rename):
+            with self.assertRaises(RuntimeError):
+                self._install(v2)
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+        self._no_leftovers()
+
+    def test_running_tool_blocks_upgrade_before_download(self) -> None:
+        install_dir = self._seed_v1()
+        v2 = self._make_zip("v2.zip", {"BetterGI.exe": "v2"})
+        downloads: list[str] = []
+        asset = ReleaseAsset(v2.name, "https://example/x", 100)
+        with patch.object(self.installer, "is_tool_running", return_value=True), patch.object(
+            self.installer, "_download_file", side_effect=lambda *a, **k: downloads.append("x")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "仍在執行"):
+                self.installer.install_from_release(
+                    self.tool, self.release, asset, lambda _t, _r: None, threading.Event()
+                )
+        self.assertEqual(downloads, [])
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+
+    def test_sha256_mismatch_aborts_and_match_installs(self) -> None:
+        install_dir = self._seed_v1()
+        v2 = self._make_zip("v2.zip", {"BetterGI.exe": "v2"})
+        with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+            self._install(v2, sha256="0" * 64)
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+        self._no_leftovers()
+
+        good = hashlib.sha256(v2.read_bytes()).hexdigest()
+        self._install(v2, sha256=good)
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v2")
+        self.assertEqual((install_dir / "User" / "config.json").read_text(encoding="utf-8"), "mine")
+        self._no_leftovers()
+
+    def test_insufficient_disk_space_aborts_before_download(self) -> None:
+        install_dir = self._seed_v1()
+        v2 = self._make_zip("v2.zip", {"BetterGI.exe": "v2"})
+        asset = ReleaseAsset(v2.name, "https://example/x", 500 * 1024 * 1024)
+        fake_usage = shutil._ntuple_diskusage(100 * 1024 * 1024, 90 * 1024 * 1024, 10 * 1024 * 1024)
+        with patch("src.core.tool_installer.shutil.disk_usage", return_value=fake_usage), patch.object(
+            self.installer, "_download_file"
+        ) as dl:
+            with self.assertRaisesRegex(RuntimeError, "磁碟空間不足"):
+                self.installer.install_from_release(
+                    self.tool, self.release, asset, lambda _t, _r: None, threading.Event()
+                )
+            dl.assert_not_called()
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+
+    def test_recover_interrupted_installs(self) -> None:
+        tools = self.root / "tools"
+        (tools / f"a{STAGING_SUFFIX}").mkdir()
+        (tools / f"a{STAGING_SUFFIX}" / "half.bin").write_text("x", encoding="utf-8")
+        # 切換到一半中斷：只剩 .nx-old → 應還原
+        (tools / f"b{BACKUP_SUFFIX}").mkdir()
+        (tools / f"b{BACKUP_SUFFIX}" / "b.exe").write_text("old", encoding="utf-8")
+        # 已切換完成但沒刪備份：新版存在 → 備份應被清掉
+        (tools / "c").mkdir()
+        (tools / "c" / "c.exe").write_text("new", encoding="utf-8")
+        (tools / f"c{BACKUP_SUFFIX}").mkdir()
+
+        notes = self.installer.recover_interrupted_installs()
+
+        self.assertEqual(len(notes), 3)
+        self.assertFalse((tools / f"a{STAGING_SUFFIX}").exists())
+        self.assertEqual((tools / "b" / "b.exe").read_text(encoding="utf-8"), "old")
+        self.assertEqual((tools / "c" / "c.exe").read_text(encoding="utf-8"), "new")
+        self._no_leftovers()
+
+    def test_import_without_exe_keeps_existing_install(self) -> None:
+        install_dir = self._seed_v1()
+        empty_src = self.tmp / "empty_tool"
+        empty_src.mkdir()
+        (empty_src / "notes.txt").write_text("no exe", encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            self.installer.import_local_folder(empty_src, tool=self.tool)
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+        self._no_leftovers()
+
+    def test_import_replaces_atomically_and_rejects_source_containing_tools(self) -> None:
+        install_dir = self._seed_v1()
+        src = self.tmp / "my_bettergi"
+        src.mkdir()
+        (src / "BetterGI.exe").write_text("local", encoding="utf-8")
+        meta, _task = self.installer.import_local_folder(src, tool=self.tool)
+        self.assertEqual(meta.source, "local")
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "local")
+        self.assertEqual(self.installer.get_installed_meta("bettergi").source, "local")  # type: ignore[union-attr]
+        self._no_leftovers()
+
+        with self.assertRaisesRegex(RuntimeError, "tools"):
+            self.installer.import_local_folder(self.tmp, tool=self.tool)  # self.tmp 包含 hub/tools
+
+
+class TestIntegrityHelpers(unittest.TestCase):
+    def test_proxy_must_be_http_or_https(self) -> None:
+        self.assertEqual(apply_github_proxy("https://github.com/a", ""), "https://github.com/a")
+        self.assertEqual(
+            apply_github_proxy("https://github.com/a", "https://gh-proxy.com"),
+            "https://gh-proxy.com/https://github.com/a",
+        )
+        for bad in ("file:///C:/secret", "ftp://x.y/", "gh-proxy.com", "javascript:alert(1)"):
+            with self.assertRaises(ValueError, msg=bad):
+                apply_github_proxy("https://github.com/a", bad)
+
+    def test_parse_digest(self) -> None:
+        good = "a" * 64
+        self.assertEqual(_parse_digest(f"sha256:{good}"), good)
+        self.assertEqual(_parse_digest(f"SHA256:{good.upper()}"), good)
+        for bad in (None, "", "sha1:abc", "sha256:short", f"md5:{good}"):
+            self.assertEqual(_parse_digest(bad), "", msg=str(bad))
+
+    def test_is_newer_version(self) -> None:
+        self.assertTrue(is_newer_version("v1.10.0", "v1.9.0"))
+        self.assertFalse(is_newer_version("v1.9.0", "v1.10.0"))
+        self.assertFalse(is_newer_version("1.2.0", "v1.2.0"))
+        self.assertTrue(is_newer_version("v1.2.1", "v1.2"))
+        self.assertTrue(is_newer_version("nightly-b", "nightly-a"))  # 無法解析數字 → 字串不同即視為更新
+        self.assertFalse(is_newer_version("nightly", "nightly"))
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from src.core.tool_installer import (
     ToolInstaller,
     fetch_latest_release,
     filter_and_sort_assets,
+    is_newer_version,
 )
 from src.ui import icons, theme
 from src.utils.win_admin import open_in_explorer
@@ -59,7 +60,7 @@ class _CatalogToolMixin:
                     border_width=0,
                 )
         else:
-            if self._release and self._release.tag_name != meta.version and meta.source == "github":
+            if self._release and meta.source == "github" and is_newer_version(self._release.tag_name, meta.version):
                 self.version_badge.configure(
                     text=f"可更新 {meta.version} → {self._release.tag_name}",
                     text_color=theme.WARNING,

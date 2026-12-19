@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import fnmatch
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,8 +17,11 @@ import threading
 import time
 from typing import Callable, Optional
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
+
+import psutil
 
 from src.catalog import CatalogTool
 from src.core.config_adapters import _read_yaml_kv, _update_yaml_kv_lossless, _write_text_atomic
@@ -25,6 +30,14 @@ from src.models import TaskConfig, now_str, to_portable_path
 
 
 META_FILENAME = ".installed_meta.json"
+# 安裝／升級的暫存區與舊版備份（與 tools/<id> 同磁碟，才能以 rename 原子切換）。
+# 刻意使用不易與工具 ID 撞名的後綴。
+STAGING_SUFFIX = ".nx-staging"
+BACKUP_SUFFIX = ".nx-old"
+# 解壓後體積約為壓縮檔的 2~3 倍，預留 3 倍；下載暫存檔另預留 1.2 倍。
+_EXTRACT_SPACE_FACTOR = 3.0
+_ARCHIVE_SPACE_FACTOR = 1.2
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 DOWNLOADABLE_EXTS = (".zip", ".7z", ".exe")
 
 
@@ -33,6 +46,7 @@ class ReleaseAsset:
     name: str
     download_url: str
     size_bytes: int
+    sha256: str = ""  # GitHub API 提供的 digest（小寫十六進位）；舊 Release 可能為空
 
     @property
     def size_label(self) -> str:
@@ -86,6 +100,15 @@ def _github_get_json(url: str, timeout: float = 15.0) -> object:
         return json.loads(raw)
 
 
+def _parse_digest(raw: object) -> str:
+    """解析 GitHub 資產的 digest 欄位（格式 `sha256:<64 位十六進位>`），不合法或非 sha256 一律回傳空字串。"""
+    text = str(raw or "").strip().lower()
+    algo, _, value = text.partition(":")
+    if algo == "sha256" and _SHA256_RE.match(value):
+        return value
+    return ""
+
+
 def _parse_release_dict(repo: str, data: dict) -> ReleaseInfo:
     assets: list[ReleaseAsset] = []
     for item in data.get("assets", []) or []:
@@ -99,7 +122,9 @@ def _parse_release_dict(repo: str, data: dict) -> ReleaseInfo:
             continue
         if any(skip in low for skip in (".sha256", ".sig", ".asc", ".blockmap")):
             continue
-        assets.append(ReleaseAsset(name=name, download_url=url, size_bytes=size))
+        assets.append(
+            ReleaseAsset(name=name, download_url=url, size_bytes=size, sha256=_parse_digest(item.get("digest")))
+        )
 
     return ReleaseInfo(
         repo=repo,
@@ -174,12 +199,91 @@ def filter_and_sort_assets(tool: CatalogTool, assets: tuple[ReleaseAsset, ...]) 
 
 
 def apply_github_proxy(url: str, proxy_prefix: str) -> str:
+    """把下載網址接到加速代理之後；代理必須是 http(s)，避免 file:// 等協定被拿來讀取本機檔案。"""
     prefix = (proxy_prefix or "").strip()
     if not prefix:
         return url
+    parsed = urllib.parse.urlparse(prefix)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("GitHub 加速代理網址必須以 http:// 或 https:// 開頭，請至設定頁修正或清空。")
     if not prefix.endswith("/"):
         prefix += "/"
     return f"{prefix}{url}"
+
+
+_VERSION_NUMBER_RE = re.compile(r"\d+(?:\.\d+)*")
+
+
+def _version_tuple(text: str) -> Optional[tuple[int, ...]]:
+    match = _VERSION_NUMBER_RE.search(text or "")
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.group().split("."))
+
+
+def is_newer_version(remote: str, installed: str) -> bool:
+    """遠端版本是否比已安裝版本新；無法解析數字時退回「字串不同即視為有更新」。"""
+    remote_t, installed_t = _version_tuple(remote), _version_tuple(installed)
+    if remote_t is None or installed_t is None:
+        return remote.strip() != installed.strip()
+    width = max(len(remote_t), len(installed_t))
+    remote_p = remote_t + (0,) * (width - len(remote_t))
+    installed_p = installed_t + (0,) * (width - len(installed_t))
+    if remote_p != installed_p:
+        return remote_p > installed_p
+    # 數字相同時，僅在標記（如 -beta / 正式版）不同時才視為有更新
+    return remote.strip().lower().lstrip("v") != installed.strip().lower().lstrip("v")
+
+
+def _format_size(num_bytes: int) -> str:
+    mb = num_bytes / (1024 * 1024)
+    return f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{mb:.0f} MB"
+
+
+def _rmtree_force(path: Path) -> None:
+    """刪除目錄；遇到唯讀檔（Windows 常見）時先解除唯讀再重試。"""
+
+    def _handler(func, target, _exc) -> None:  # type: ignore[no-untyped-def]
+        os.chmod(target, 0o700)
+        func(target)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_handler)
+    else:
+        shutil.rmtree(path, onerror=_handler)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fp:
+        for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for fname in files:
+            try:
+                total += os.path.getsize(os.path.join(root, fname))
+            except OSError:
+                continue
+    return total
+
+
+def _ensure_free_space(path: Path, need_bytes: int, what: str) -> None:
+    """檢查 path 所在磁碟剩餘空間；無法取得磁碟資訊時不阻擋。"""
+    if need_bytes <= 0:
+        return
+    try:
+        free = shutil.disk_usage(path).free
+    except OSError:
+        return
+    if free < need_bytes:
+        raise RuntimeError(
+            f"磁碟空間不足：{what}所在磁碟剩餘 {_format_size(free)}，至少需要約 {_format_size(need_bytes)}。"
+        )
 
 
 _REPARSE_POINT_ATTR = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT（symlink／junction）
@@ -460,34 +564,122 @@ class ToolInstaller:
             encoding="utf-8",
         )
 
-    def _backup_preserved(self, install_dir: Path, preserve_paths: tuple[str, ...], backup_dir: Path) -> list[str]:
-        backed_up: list[str] = []
-        if not install_dir.exists():
-            return backed_up
-        for rel in preserve_paths:
-            src = install_dir / rel
-            if not src.exists():
-                continue
-            dst = backup_dir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if src.is_dir():
-                shutil.copytree(src, dst, dirs_exist_ok=True)
-            else:
-                shutil.copy2(src, dst)
-            backed_up.append(rel)
-        return backed_up
+    def _staging_path(self, tool_id: str) -> Path:
+        return self.tools_dir / f"{tool_id}{STAGING_SUFFIX}"
 
-    def _restore_preserved(self, backup_dir: Path, install_dir: Path, backed_up: list[str]) -> None:
-        for rel in backed_up:
-            src = backup_dir / rel
-            dst = install_dir / rel
+    def _backup_path(self, tool_id: str) -> Path:
+        return self.tools_dir / f"{tool_id}{BACKUP_SUFFIX}"
+
+    def recover_interrupted_installs(self) -> list[str]:
+        """啟動時清理或還原上次中斷的安裝：殘留的暫存區直接刪除；舊版備份若新版目錄已不存在則還原。"""
+        notes: list[str] = []
+        try:
+            entries = list(self.tools_dir.iterdir())
+        except OSError:
+            return notes
+        for path in entries:
+            if not path.is_dir():
+                continue
+            name = path.name
+            try:
+                if name.endswith(STAGING_SUFFIX):
+                    _rmtree_force(path)
+                    notes.append(f"已清除未完成的安裝暫存區 {name}")
+                elif name.endswith(BACKUP_SUFFIX):
+                    target = self.tools_dir / name[: -len(BACKUP_SUFFIX)]
+                    if target.exists():
+                        _rmtree_force(path)
+                        notes.append(f"已清除舊版備份 {name}")
+                    else:
+                        path.rename(target)
+                        notes.append(f"上次升級中斷，已還原 {target.name} 的舊版")
+            except OSError as exc:
+                notes.append(f"清理 {name} 失敗：{exc}")
+        return notes
+
+    def is_tool_running(self, install_dir: Path) -> bool:
+        """是否有執行檔位於 install_dir 之下的行程仍在執行（含不是由 Nexora 啟動的）。"""
+        try:
+            root = install_dir.resolve()
+        except OSError:
+            return False
+        if not root.exists():
+            return False
+        for proc in psutil.process_iter(["exe"]):
+            try:
+                exe = proc.info.get("exe")
+                if exe and Path(exe).is_relative_to(root):
+                    return True
+            except (psutil.Error, OSError, ValueError):
+                continue
+        return False
+
+    def _ensure_not_running(self, tool_name: str, install_dir: Path) -> None:
+        if self.is_tool_running(install_dir):
+            raise RuntimeError(f"「{tool_name}」目前仍在執行，請先停止或關閉它再升級（避免檔案被占用而損毀）。")
+
+    def _copy_preserved(self, src_root: Path, dst_root: Path, preserve_paths: tuple[str, ...]) -> None:
+        """把舊版目錄中需保留的使用者資料複製到新版暫存區（覆蓋新版同名檔）。"""
+        if not src_root.exists():
+            return
+        for rel in preserve_paths:
+            src = src_root / rel
             if not src.exists():
                 continue
+            dst = dst_root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
                 shutil.copytree(src, dst, dirs_exist_ok=True)
             else:
                 shutil.copy2(src, dst)
+
+    def _swap_into_place(self, tool_id: str, install_dir: Path, staging_dir: Path) -> Optional[Path]:
+        """原子切換：舊版 → .nx-old、暫存區 → 正式目錄。失敗時還原舊版。回傳舊版備份路徑（無舊版則為 None）。"""
+        backup_dir = self._backup_path(tool_id)
+        if backup_dir.exists():
+            try:
+                _rmtree_force(backup_dir)
+            except OSError as exc:
+                raise RuntimeError(f"無法清除上次殘留的備份 {backup_dir.name}：{exc}") from exc
+
+        moved_old = False
+        if install_dir.exists():
+            try:
+                install_dir.rename(backup_dir)
+                moved_old = True
+            except OSError as exc:
+                raise RuntimeError(
+                    f"無法替換舊版目錄（可能有檔案被占用，請先關閉該工具）：{exc}"
+                ) from exc
+        try:
+            staging_dir.rename(install_dir)
+        except OSError as exc:
+            if moved_old:
+                try:
+                    backup_dir.rename(install_dir)
+                except OSError:
+                    pass  # 下次啟動時由 recover_interrupted_installs 還原
+            raise RuntimeError(f"部署新版失敗，已保留舊版：{exc}") from exc
+        return backup_dir if moved_old else None
+
+    def _rollback_swap(self, install_dir: Path, backup_dir: Optional[Path]) -> None:
+        """切換後的後續步驟失敗時，丟棄新版並還原舊版。"""
+        try:
+            if install_dir.exists():
+                _rmtree_force(install_dir)
+            if backup_dir is not None and backup_dir.exists():
+                backup_dir.rename(install_dir)
+        except OSError:
+            pass  # 下次啟動時由 recover_interrupted_installs 還原
+
+    @staticmethod
+    def _discard_backup(backup_dir: Optional[Path]) -> None:
+        if backup_dir is None or not backup_dir.exists():
+            return
+        try:
+            _rmtree_force(backup_dir)
+        except OSError:
+            pass  # 被占用時留待下次啟動清理
 
     def _download_file(
         self,
@@ -616,54 +808,88 @@ class ToolInstaller:
         cancel_event: threading.Event,
         github_proxy: str = "",
     ) -> tuple[InstalledMeta, TaskConfig]:
-        """從 GitHub Release 下載、解壓、保留舊設定並自動建立可攜式任務卡片。"""
+        """從 GitHub Release 下載、驗證、解壓至同磁碟暫存區，通過檢查後才原子切換並保留既有設定。
+
+        任何一步失敗，既有的舊版目錄都維持原樣。
+        """
         install_dir = self.tool_dir(tool.id)
-        download_url = apply_github_proxy(asset.download_url, github_proxy)
+        try:
+            download_url = apply_github_proxy(asset.download_url, github_proxy)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
 
-        with tempfile.TemporaryDirectory(prefix=f"gsh_{tool.id}_") as tmp_str:
-            tmp_dir = Path(tmp_str)
-            archive_file = tmp_dir / asset.name
-            staging_dir = tmp_dir / "staging"
-            backup_dir = tmp_dir / "backup"
+        self._ensure_not_running(tool.name, install_dir)
+        _ensure_free_space(self.tools_dir, int(asset.size_bytes * _EXTRACT_SPACE_FACTOR), "tools/ ")
+        _ensure_free_space(Path(tempfile.gettempdir()), int(asset.size_bytes * _ARCHIVE_SPACE_FACTOR), "暫存資料夾")
 
-            on_progress(f"連線至 GitHub 準備下載 {asset.name}...", 0.02)
-            self._download_file(download_url, archive_file, on_progress, cancel_event)
+        staging_dir = self._staging_path(tool.id)
+        if staging_dir.exists():
+            _rmtree_force(staging_dir)
 
-            if cancel_event.is_set():
-                raise CancelledError("已取消安裝。")
+        try:
+            with tempfile.TemporaryDirectory(prefix=f"gsh_{tool.id}_") as tmp_str:
+                archive_file = Path(tmp_str) / asset.name
 
-            on_progress("正在解壓縮檔案（請稍候）...", 0.88)
-            extract_archive(archive_file, staging_dir)
-            flatten_single_root_dir(staging_dir)
+                on_progress(f"連線至 GitHub 準備下載 {asset.name}...", 0.02)
+                if github_proxy.strip().lower().startswith("http://"):
+                    on_progress("加速代理使用未加密的 http，將以 SHA-256 檢查檔案完整性。", 0.02)
+                self._download_file(download_url, archive_file, on_progress, cancel_event)
+
+                if cancel_event.is_set():
+                    raise CancelledError("已取消安裝。")
+
+                if asset.sha256:
+                    on_progress("正在驗證檔案 SHA-256...", 0.86)
+                    actual = _sha256_file(archive_file)
+                    if actual != asset.sha256:
+                        raise RuntimeError(
+                            "下載檔案的 SHA-256 與 GitHub 記載不符，已中止安裝"
+                            f"（預期 {asset.sha256[:12]}…，實際 {actual[:12]}…）。"
+                            "可能是下載不完整或加速代理回傳了被改動的檔案。"
+                        )
+                else:
+                    on_progress("此 Release 未提供 SHA-256 摘要，略過完整性檢查。", 0.86)
+
+                on_progress("正在解壓縮檔案（請稍候）...", 0.88)
+                extract_archive(archive_file, staging_dir)
+                flatten_single_root_dir(staging_dir)
+
+            exe_in_staging = find_executable(staging_dir, tool.exe_candidates)
+            if exe_in_staging is None:
+                raise RuntimeError("新版壓縮檔解壓後找不到可執行檔，已保留舊版、未做任何變更。")
 
             on_progress("正在部署至 tools/ 並保留既有設定...", 0.94)
-            backed_up = self._backup_preserved(install_dir, tool.preserve_paths, backup_dir)
+            self._copy_preserved(install_dir, staging_dir, tool.preserve_paths)
 
-            if install_dir.exists():
-                shutil.rmtree(install_dir)
-            shutil.copytree(staging_dir, install_dir)
-
-            if backed_up:
-                self._restore_preserved(backup_dir, install_dir, backed_up)
-
-            exe_path = find_executable(install_dir, tool.exe_candidates)
-            if exe_path is None:
-                raise RuntimeError(f"已完成解壓至 {install_dir}，但找不到可執行的 .exe 檔案，請至目錄手動確認。")
-
-            exe_rel = to_portable_path(str(exe_path), self.project_root)
+            exe_path = install_dir / exe_in_staging.relative_to(staging_dir)
             meta = InstalledMeta(
                 tool_id=tool.id,
                 version=release.tag_name,
                 installed_at=now_str(),
                 asset_name=asset.name,
-                executable_rel=exe_rel,
+                executable_rel=to_portable_path(str(exe_path), self.project_root),
                 source="github",
             )
-            self._write_installed_meta(install_dir, meta)
-            task = self._register_catalog_task(tool, exe_path, install_dir)
+            self._write_installed_meta(staging_dir, meta)
 
-            on_progress(f"已安裝 {release.tag_name} 並建立任務卡片！", 1.0)
-            return meta, task
+            if cancel_event.is_set():
+                raise CancelledError("已取消安裝。")
+            # 下載期間使用者可能又啟動了工具，切換前再檢查一次
+            self._ensure_not_running(tool.name, install_dir)
+
+            backup_dir = self._swap_into_place(tool.id, install_dir, staging_dir)
+            try:
+                task = self._register_catalog_task(tool, exe_path, install_dir)
+            except BaseException:
+                self._rollback_swap(install_dir, backup_dir)
+                raise
+            self._discard_backup(backup_dir)
+        finally:
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+
+        on_progress(f"已安裝 {release.tag_name} 並建立任務卡片！", 1.0)
+        return meta, task
 
     def import_local_folder(
         self,
@@ -673,29 +899,59 @@ class ToolInstaller:
         custom_game: str = "其他遊戲",
         on_progress: Optional[Callable[[str, float], None]] = None,
     ) -> tuple[InstalledMeta, TaskConfig]:
-        """將電腦上既有的開源工具資料夾一鍵複製收納進 tools/，自動轉為可攜式相對路徑卡片。"""
+        """將電腦上既有的開源工具資料夾一鍵複製收納進 tools/，自動轉為可攜式相對路徑卡片。
+
+        與升級相同先複製到暫存區、確認有執行檔後才原子切換，失敗時不會動到既有的 tools/<id>。
+        """
         src = Path(source_dir).resolve()
         if not src.is_dir():
             raise RuntimeError(f"選擇的目錄不存在：{src}")
 
         tool_id = tool.id if tool is not None else f"local_{src.name.lower().replace(' ', '_')}"
         install_dir = self.tool_dir(tool_id)
+        candidates = tool.exe_candidates if tool is not None else ()
+        in_place = src == install_dir.resolve()
+        backup_dir: Optional[Path] = None
+        staging_dir = self._staging_path(tool_id)
 
-        if src == install_dir.resolve():
+        if in_place:
             # 已經在目標目錄內，不需複製
             if on_progress:
                 on_progress("工具已位於 tools/ 目錄內，正在建立卡片...", 0.8)
+            exe_path = find_executable(install_dir, candidates)
+            if exe_path is None:
+                raise RuntimeError(f"已收納至 {install_dir}，但資料夾內找不到 .exe 檔案。")
         else:
-            if on_progress:
-                on_progress(f"正在收納複製 {src.name} 至 tools/{tool_id}...", 0.2)
-            if install_dir.exists():
-                shutil.rmtree(install_dir)
-            shutil.copytree(src, install_dir)
-
-        candidates = tool.exe_candidates if tool is not None else ()
-        exe_path = find_executable(install_dir, candidates)
-        if exe_path is None:
-            raise RuntimeError(f"已收納至 {install_dir}，但資料夾內找不到 .exe 檔案。")
+            if self.tools_dir.resolve().is_relative_to(src):
+                raise RuntimeError("來源資料夾不可包含本程式的 tools 目錄，請改選工具本身的資料夾。")
+            self._ensure_not_running(tool.name if tool is not None else src.name, install_dir)
+            _ensure_free_space(self.tools_dir, int(_dir_size_bytes(src) * 1.1), "tools/ ")
+            if staging_dir.exists():
+                _rmtree_force(staging_dir)
+            try:
+                if on_progress:
+                    on_progress(f"正在收納複製 {src.name} 至 tools/{tool_id}...", 0.2)
+                shutil.copytree(src, staging_dir)
+                exe_in_staging = find_executable(staging_dir, candidates)
+                if exe_in_staging is None:
+                    raise RuntimeError(f"資料夾內找不到 .exe 檔案，未做任何變更：{src}")
+                exe_path = install_dir / exe_in_staging.relative_to(staging_dir)
+                self._write_installed_meta(
+                    staging_dir,
+                    InstalledMeta(
+                        tool_id=tool_id,
+                        version="本機收納",
+                        installed_at=now_str(),
+                        asset_name=src.name,
+                        executable_rel=to_portable_path(str(exe_path), self.project_root),
+                        source="local",
+                    ),
+                )
+                self._ensure_not_running(tool.name if tool is not None else src.name, install_dir)
+                backup_dir = self._swap_into_place(tool_id, install_dir, staging_dir)
+            finally:
+                if staging_dir.exists():
+                    shutil.rmtree(staging_dir, ignore_errors=True)
 
         exe_rel = to_portable_path(str(exe_path), self.project_root)
         meta = InstalledMeta(
@@ -706,22 +962,29 @@ class ToolInstaller:
             executable_rel=exe_rel,
             source="local",
         )
-        self._write_installed_meta(install_dir, meta)
+        try:
+            if in_place:
+                self._write_installed_meta(install_dir, meta)
 
-        if tool is not None:
-            task = self._register_catalog_task(tool, exe_path, install_dir)
-        else:
-            task = self.task_manager.upsert_catalog_task(
-                TaskConfig(
-                    name=custom_name.strip() or src.name,
-                    game=custom_game.strip() or "其他遊戲",
-                    tool_type="exe",
-                    executable_path=exe_rel,
-                    working_dir=to_portable_path(str(exe_path.parent), self.project_root),
-                    catalog_id=tool_id,
-                    notes=f"由本機目錄 {src.name} 收納至 tools/{tool_id}（可攜式相對路徑）。",
+            if tool is not None:
+                task = self._register_catalog_task(tool, exe_path, install_dir)
+            else:
+                task = self.task_manager.upsert_catalog_task(
+                    TaskConfig(
+                        name=custom_name.strip() or src.name,
+                        game=custom_game.strip() or "其他遊戲",
+                        tool_type="exe",
+                        executable_path=exe_rel,
+                        working_dir=to_portable_path(str(exe_path.parent), self.project_root),
+                        catalog_id=tool_id,
+                        notes=f"由本機目錄 {src.name} 收納至 tools/{tool_id}（可攜式相對路徑）。",
+                    )
                 )
-            )
+        except BaseException:
+            if not in_place:
+                self._rollback_swap(install_dir, backup_dir)
+            raise
+        self._discard_backup(backup_dir)
 
         if on_progress:
             on_progress("本機收納完成並已建立可攜式卡片！", 1.0)
