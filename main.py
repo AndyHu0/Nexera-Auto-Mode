@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 from pathlib import Path
 import sys
@@ -55,6 +56,20 @@ def _show_fatal_error(project_root: Path, err_text: str) -> None:
             pass
 
 
+def _show_already_running_notice() -> None:
+    if os.name != "nt":
+        return
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            0,
+            "Nexora 已在執行中（找不到可切換的視窗，請檢查工作列或系統匣）。",
+            "Nexora",
+            0x40,
+        )
+    except Exception:
+        pass
+
+
 def get_app_root() -> Path:
     """回傳應用程式根目錄（PyInstaller 打包後指向 .exe 所在目錄，確保設定可持久化）。"""
     if getattr(sys, "frozen", False):
@@ -99,12 +114,34 @@ def main() -> None:
     if not _enforce_admin_privileges(project_root):
         sys.exit(1)
 
-    try:
-        from src.ui.app import App
+    # 單一實例檢查須在寫日誌之前：第二個行程不應去碰同一份輪替日誌檔
+    from src.utils.single_instance import SingleInstance
 
-        app = App(project_root=project_root)
+    instance = SingleInstance(project_root, pid_file=project_root / "config" / ".instance.pid")
+    if not instance.acquire():
+        if not instance.focus_existing():
+            _show_already_running_notice()
+        sys.exit(0)
+
+    from src.utils.logging_setup import install_exception_hooks, setup_logging
+
+    setup_logging(project_root / "logs")
+    install_exception_hooks()
+
+    try:
+        from src.ui.app import APP_VERSION, App
+
+        logging.getLogger("src.main").info(
+            "Nexora %s 啟動（Python %s，%s，根目錄 %s）",
+            APP_VERSION,
+            sys.version.split()[0],
+            "打包版" if getattr(sys, "frozen", False) else "原始碼",
+            project_root,
+        )
+        app = App(project_root=project_root, single_instance=instance)
         app.mainloop()
     except Exception:
+        logging.getLogger("src.main").exception("啟動或執行期間發生致命錯誤")
         _show_fatal_error(project_root, traceback.format_exc())
         raise
 

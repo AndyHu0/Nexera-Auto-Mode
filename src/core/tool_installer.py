@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import fnmatch
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -28,6 +29,8 @@ from src.core.config_adapters import _read_yaml_kv, _update_yaml_kv_lossless, _w
 from src.core.task_manager import TaskManager
 from src.models import TaskConfig, now_str, to_portable_path
 
+
+logger = logging.getLogger(__name__)
 
 META_FILENAME = ".installed_meta.json"
 # 安裝／升級的暫存區與舊版備份（與 tools/<id> 同磁碟，才能以 rename 原子切換）。
@@ -753,8 +756,8 @@ class ToolInstaller:
                 updates["exit_after_failure"] = True
             if updates:
                 _write_text_atomic(cfg_path, _update_yaml_kv_lossless(raw, updates))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("套用 %s 的無人值守預設設定失敗：%s", tool.id, exc)
 
     def _register_catalog_task(self, tool: CatalogTool, exe_path: Path, install_dir: Path) -> TaskConfig:
         self._apply_post_install_defaults(tool, install_dir)
@@ -884,10 +887,14 @@ class ToolInstaller:
                 self._rollback_swap(install_dir, backup_dir)
                 raise
             self._discard_backup(backup_dir)
+        except BaseException as exc:
+            logger.warning("安裝／升級 %s（%s）未完成，既有版本已保留：%s", tool.id, release.tag_name, exc)
+            raise
         finally:
             if staging_dir.exists():
                 shutil.rmtree(staging_dir, ignore_errors=True)
 
+        logger.info("已安裝 %s %s（資產 %s）", tool.id, release.tag_name, asset.name)
         on_progress(f"已安裝 {release.tag_name} 並建立任務卡片！", 1.0)
         return meta, task
 

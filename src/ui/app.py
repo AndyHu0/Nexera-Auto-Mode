@@ -1,4 +1,4 @@
-﻿"""Nexora V1.2.0-beta.8 主視窗框架：更緊湊的預設視窗、日誌置於詳情面板下方、原子化安全升級、官方遊戲應用程式圖示與可開關日誌面板。"""
+﻿"""Nexora V1.2.0-beta.9 主視窗框架：更緊湊的預設視窗、日誌置於詳情面板下方、原子化安全升級、診斷日誌與單一實例、官方遊戲應用程式圖示與可開關日誌面板。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from src.core.machine_profiles import MachineProfileManager
 from src.core.scheduler import SchedulerEngine
 from src.core.task_manager import TaskManager
 from src.core.tool_installer import ToolInstaller
+from src.utils.logging_setup import log_unhandled
+from src.utils.single_instance import SingleInstance
 from src.models import LAYOUT_VERSION, AppSettings, LogEntry, UIEvent, migrate_window_geometry
 from src.storage import ConfigStorage
 from src.ui import icons, theme
@@ -28,7 +30,7 @@ logger = logging.getLogger(__name__)
 _CLOSE_WAIT_TIMEOUT_SEC = 6.0
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.2.0-beta.8"
+APP_VERSION = "V1.2.0-beta.9"
 
 SIDEBAR_EXPANDED_WIDTH = 176
 SIDEBAR_COLLAPSED_WIDTH = 56
@@ -37,8 +39,9 @@ POLL_INTERVAL_IDLE_MS = 220
 
 
 class App(ctk.CTk):
-    def __init__(self, project_root: Path) -> None:
+    def __init__(self, project_root: Path, single_instance: Optional[SingleInstance] = None) -> None:
         self.project_root = project_root
+        self._single_instance = single_instance
         self.storage = ConfigStorage(project_root / "config")
         self.settings: AppSettings = self.storage.load_settings()
 
@@ -620,10 +623,16 @@ class App(ctk.CTk):
             self.task_manager.stop_all(wait_timeout=_CLOSE_WAIT_TIMEOUT_SEC)
 
         entry_script = self.project_root / "main.py"
+        # 新行程啟動時會檢查單一實例鎖，所以必須先釋放；提權失敗再取回
+        if self._single_instance is not None:
+            self._single_instance.release()
         if relaunch_as_admin(entry_script):
+            logger.info("以管理員身分重新啟動，關閉目前行程。")
             self.scheduler.stop()
             self.destroy()
         else:
+            if self._single_instance is not None:
+                self._single_instance.acquire()
             messagebox.showwarning("取消提權", "未能取得系統管理員權限，將維持目前模式繼續執行。", parent=self)
 
     def _update_sidebar_status(self, snapshot: Optional[dict[str, object]] = None) -> None:
@@ -694,6 +703,11 @@ class App(ctk.CTk):
         )
         self.after(next_ms, self._poll_events)
 
+    def report_callback_exception(self, exc: type[BaseException], val: BaseException, tb: object) -> None:
+        """Tk 事件回呼中的例外：寫入日誌，再沿用 Tk 預設處理（輸出到 stderr）。"""
+        log_unhandled(exc, val, tb, where="Tk 事件回呼")  # type: ignore[arg-type]
+        super().report_callback_exception(exc, val, tb)  # type: ignore[arg-type]
+
     def _on_close(self) -> None:
         if self.task_manager.has_active_tasks():
             if not messagebox.askyesno(
@@ -716,4 +730,5 @@ class App(ctk.CTk):
             logger.warning("關閉視窗時儲存視窗幾何資訊失敗：%s", exc)
 
         self.scheduler.stop()
+        logger.info("Nexora 正常關閉。")
         self.destroy()

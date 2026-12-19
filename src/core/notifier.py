@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from typing import Optional
 import urllib.error
 import urllib.request
 
 from src.models import AppSettings, TaskConfig, TaskStatus, now_str
+
+logger = logging.getLogger(__name__)
 
 
 _EMBED_COLORS: dict[TaskStatus, int] = {
@@ -165,9 +168,12 @@ class Notifier:
         tg_chat_id = self.settings.telegram_chat_id.strip()
 
         def _worker() -> None:
+            # 只記錄結果訊息，不記錄 webhook 網址或 bot token
             if discord_url:
-                send_discord_webhook(discord_url, title, description, color=color)
+                ok, msg = send_discord_webhook(discord_url, title, description, color=color)
+                (logger.info if ok else logger.warning)("任務「%s」Discord 通知：%s", task.name, msg)
             if tg_token and tg_chat_id:
-                send_telegram_message(tg_token, tg_chat_id, f"{title}\n{description}\n時間：{now_str()}")
+                ok, msg = send_telegram_message(tg_token, tg_chat_id, f"{title}\n{description}\n時間：{now_str()}")
+                (logger.info if ok else logger.warning)("任務「%s」Telegram 通知：%s", task.name, msg)
 
         threading.Thread(target=_worker, name=f"Notify-{task.id}", daemon=True).start()

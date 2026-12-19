@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 import copy
 from datetime import datetime
+import logging
 from pathlib import Path
 import queue
 import re
@@ -28,6 +29,8 @@ from src.models import (
     to_portable_path,
 )
 from src.storage import ConfigStorage
+
+logger = logging.getLogger(__name__)
 
 
 def _safe_filename(text: str) -> str:
@@ -589,6 +592,13 @@ class TaskManager:
             else:
                 final_status = TaskStatus.FAILED
             self._set_status_locked(task_id, final_status)
+            logger.info(
+                "任務「%s」結束：%s（退出碼 %s，耗時 %.0f 秒）",
+                task.name if task is not None else task_id,
+                final_status.label,
+                exit_code,
+                elapsed_seconds,
+            )
 
             # 若沒有執行中的任務且佇列尚有等待項目，依設定進行跨遊戲冷卻後再啟動下一個
             if not self._runners and self._pending_queue:

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
 
 from src.models import AppSettings, ScheduleRule, TaskConfig
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigStorage:
@@ -26,13 +29,15 @@ class ConfigStorage:
             if not text.strip():
                 return default
             return json.loads(text)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("設定檔 %s 無法讀取或已毀損，改用預設值：%s", path.name, exc)
             backup = path.with_suffix(path.suffix + ".corrupted")
             try:
                 if not backup.exists():
                     path.replace(backup)
-            except OSError:
-                pass
+                    logger.warning("已將毀損的 %s 另存為 %s", path.name, backup.name)
+            except OSError as move_exc:
+                logger.warning("備份毀損的 %s 失敗：%s", path.name, move_exc)
             return default
 
     def _write_json_atomic(self, path: Path, payload: Any) -> None:

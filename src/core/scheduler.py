@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import logging
 import threading
+import time
 from typing import Callable, Optional
 
 from src.core.task_manager import TaskManager
 from src.models import ScheduleRule, now_str
 from src.storage import ConfigStorage
+
+logger = logging.getLogger(__name__)
+
+# 排程迴圈每秒執行一次；同一種錯誤持續發生時，每隔這麼久才再記一次，避免日誌被洗版。
+_ERROR_LOG_INTERVAL_SEC = 300.0
 
 
 def parse_hhmm(time_hhmm: str) -> Optional[tuple[int, int]]:
@@ -68,6 +75,8 @@ class SchedulerEngine:
         self._rules: list[ScheduleRule] = self.storage.load_schedules()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._last_error_sig = ""
+        self._last_error_at = 0.0
 
     def list_rules(self) -> list[ScheduleRule]:
         with self._lock:
@@ -163,6 +172,7 @@ class SchedulerEngine:
 
         for rule, task_ids in to_dispatch:
             count = self.task_manager.enqueue_tasks(task_ids, reason=f"定時排程：{rule.name}")
+            logger.info("排程「%s」觸發：%d 個任務，實際加入佇列 %d 個。", rule.name, len(task_ids), count)
             if self.on_triggered is not None:
                 self.on_triggered(rule, count)
 
@@ -184,6 +194,16 @@ class SchedulerEngine:
         while not self._stop_event.is_set():
             try:
                 self.evaluate_at(datetime.now())
-            except Exception:
-                pass
+            except Exception as exc:
+                self._log_loop_error(exc)
             self._stop_event.wait(1.0)
+
+    def _log_loop_error(self, exc: Exception) -> None:
+        """排程迴圈例外不可中斷迴圈，但必須留下紀錄（同類錯誤限流）。"""
+        signature = f"{type(exc).__name__}:{exc}"
+        now = time.monotonic()
+        if signature == self._last_error_sig and now - self._last_error_at < _ERROR_LOG_INTERVAL_SEC:
+            return
+        self._last_error_sig = signature
+        self._last_error_at = now
+        logger.error("排程迴圈發生例外（將持續重試）：%s", signature, exc_info=exc)

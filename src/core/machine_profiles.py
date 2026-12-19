@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
 from pathlib import Path
 import socket
@@ -11,6 +12,8 @@ import string
 from typing import Any, Optional
 
 from src.core.config_adapters import BaseConfigAdapter, build_all_adapters
+
+logger = logging.getLogger(__name__)
 
 
 # tool_id -> (adapter 中對應的遊戲路徑欄位 key, 主程式檔名候補, 常見安裝相對資料夾)
@@ -353,8 +356,8 @@ class MachineProfileManager:
             if overwrite_existing or not current_val or not Path(current_val).is_file():
                 try:
                     adapter.save({field_key: exe_path})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("套用 %s 的本機遊戲路徑失敗：%s", tool_id, exc)
                 machine_map[tool_id] = exe_path
                 updated[tool_id] = exe_path
             elif not machine_map.get(tool_id):

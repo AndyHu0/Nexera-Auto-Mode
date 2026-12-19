@@ -301,6 +301,30 @@ class TestFeedbackLayout(unittest.TestCase):
     def tearDown(self) -> None:
         icons.clear_cache()
 
+    def test_tk_callback_exception_is_logged_and_app_keeps_running(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = App(project_root=Path(tmp))
+            try:
+                app.withdraw()
+
+                def _boom() -> None:
+                    raise ValueError("回呼內的錯誤")
+
+                with self.assertLogs("nexora.crash", level="ERROR") as captured, patch(
+                    "tkinter.Tk.report_callback_exception"
+                ) as tk_default:
+                    app.after(0, _boom)
+                    deadline = time.monotonic() + 2.0
+                    while not tk_default.called and time.monotonic() < deadline:
+                        app.update()
+                        time.sleep(0.01)
+                    self.assertTrue(tk_default.called, "Tk 預設處理仍應被呼叫（保留 stderr 輸出）")
+                self.assertIn("回呼內的錯誤", "\n".join(r.getMessage() + (r.exc_text or "") for r in captured.records) + str(captured.records[0].exc_info))
+                self.assertTrue(app.winfo_exists())
+            finally:
+                app.scheduler.stop()
+                app.destroy()
+
     def test_migrate_window_geometry_only_shrinks_and_keeps_position(self) -> None:
         self.assertEqual(migrate_window_geometry("1040x650"), "940x600")
         self.assertEqual(migrate_window_geometry("1280x760+30+40"), "940x600+30+40")
