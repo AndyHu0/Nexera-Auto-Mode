@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+import re
 from typing import Any, Optional
 import uuid
 
@@ -275,6 +276,23 @@ class ScheduleRule:
         return cls(**filtered)
 
 
+DEFAULT_WINDOW_WIDTH = 940
+DEFAULT_WINDOW_HEIGHT = 600
+LAYOUT_VERSION = 2  # 2：預設視窗縮小為 940x600，日誌移至詳情面板下方
+
+_GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)((?:[+-]-?\d+){2})?$")
+
+
+def migrate_window_geometry(geometry: str) -> str:
+    """將舊版儲存的視窗大小限制在新預設以內（僅縮小、不放大），並保留視窗位置。"""
+    match = _GEOMETRY_RE.match((geometry or "").strip())
+    if match is None:
+        return f"{DEFAULT_WINDOW_WIDTH}x{DEFAULT_WINDOW_HEIGHT}"
+    width = min(int(match.group(1)), DEFAULT_WINDOW_WIDTH)
+    height = min(int(match.group(2)), DEFAULT_WINDOW_HEIGHT)
+    return f"{width}x{height}{match.group(3) or ''}"
+
+
 @dataclass
 class AppSettings:
     appearance_mode: str = "Dark"  # "Dark" | "Light" | "System"
@@ -284,7 +302,8 @@ class AppSettings:
     serialize_execution: bool = True
     cooldown_seconds: int = 5  # 跨遊戲切換冷卻秒數，避免反作弊衝突與搶焦點
     max_log_lines: int = 5000
-    window_geometry: str = "1040x650"
+    window_geometry: str = f"{DEFAULT_WINDOW_WIDTH}x{DEFAULT_WINDOW_HEIGHT}"
+    layout_version: int = 1  # 介面版面世代；用於一次性遷移舊版儲存的視窗大小
     github_proxy: str = ""  # 選填 GitHub 下載加速前綴，例如 https://gh-proxy.com/
     discord_webhook_url: str = ""
     telegram_bot_token: str = ""
@@ -305,6 +324,10 @@ class AppSettings:
             filtered["color_scheme"] = "orange"
         filtered["sidebar_collapsed"] = bool(filtered.get("sidebar_collapsed", False))
         filtered["show_log_panel"] = bool(filtered.get("show_log_panel", True))
+        try:
+            filtered["layout_version"] = int(filtered.get("layout_version", 1))
+        except (TypeError, ValueError):
+            filtered["layout_version"] = 1
         try:
             filtered["max_log_lines"] = max(500, min(50000, int(filtered.get("max_log_lines", 5000))))
         except (TypeError, ValueError):

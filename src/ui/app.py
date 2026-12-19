@@ -1,4 +1,4 @@
-﻿"""Nexora V1.2.0-beta.6 主視窗框架：緊湊視窗尺寸、大字體易讀 UI、官方遊戲應用程式圖示與可開關日誌面板。"""
+﻿"""Nexora V1.2.0-beta.7 主視窗框架：更緊湊的預設視窗、日誌置於詳情面板下方、官方遊戲應用程式圖示與可開關日誌面板。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from src.core.machine_profiles import MachineProfileManager
 from src.core.scheduler import SchedulerEngine
 from src.core.task_manager import TaskManager
 from src.core.tool_installer import ToolInstaller
-from src.models import AppSettings, LogEntry, UIEvent
+from src.models import LAYOUT_VERSION, AppSettings, LogEntry, UIEvent, migrate_window_geometry
 from src.storage import ConfigStorage
 from src.ui import icons, theme
 from src.ui.views.scheduler_view import SchedulerView
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 _CLOSE_WAIT_TIMEOUT_SEC = 6.0
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.2.0-beta.6"
+APP_VERSION = "V1.2.0-beta.7"
 
 SIDEBAR_EXPANDED_WIDTH = 176
 SIDEBAR_COLLAPSED_WIDTH = 56
@@ -53,6 +53,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title(f"{APP_NAME} {APP_VERSION} · 二遊自動化整合器")
+        self._migrate_layout_settings()
         self.geometry(self.settings.window_geometry)
         self.minsize(820, 540)
         self.configure(fg_color=theme.BG_MAIN)
@@ -418,6 +419,17 @@ class App(ctk.CTk):
             except Exception:
                 pass
         self._settings_save_after_id = self.after(delay_ms, self._flush_settings_save)
+
+    def _migrate_layout_settings(self) -> None:
+        """版面世代升級時一次性將舊版較大的視窗縮回新預設，之後沿用使用者自行調整的大小。"""
+        if self.settings.layout_version >= LAYOUT_VERSION:
+            return
+        self.settings.window_geometry = migrate_window_geometry(self.settings.window_geometry)
+        self.settings.layout_version = LAYOUT_VERSION
+        try:
+            self.storage.save_settings(self.settings)
+        except Exception as exc:
+            logger.warning("寫入設定檔失敗：%s", exc)
 
     def _flush_settings_save(self) -> None:
         self._settings_save_after_id = None

@@ -4,20 +4,24 @@ from __future__ import annotations
 
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 import customtkinter as ctk
 
 import main as app_main
-from src.models import ScheduleRule, TaskConfig
-from src.ui import theme
+from src.models import AppSettings, ScheduleRule, TaskConfig, migrate_window_geometry
+from src.ui import icons, theme
 from src.ui.app import App
 from src.ui.dialogs.schedule_dialog import ScheduleDialog
 from src.ui.dialogs.task_dialog import TaskDialog
 
 
 class TestUISmoke(unittest.TestCase):
+    def setUp(self) -> None:
+        icons.clear_cache()  # 圖示快取綁定前一個 Tk 根視窗，每個測試重新建立
+
     def test_app_views_and_dialogs_build_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root_dir = Path(tmp)
@@ -287,6 +291,121 @@ class TestUISmoke(unittest.TestCase):
 
         with patch("src.utils.win_admin.is_admin", return_value=True):
             self.assertTrue(app_main._enforce_admin_privileges(Path(".")))
+
+
+class TestFeedbackLayout(unittest.TestCase):
+    def setUp(self) -> None:
+        # 圖示快取內的 PhotoImage 綁定在前一個 Tk 根視窗上，每個測試需重新建立
+        icons.clear_cache()
+
+    def tearDown(self) -> None:
+        icons.clear_cache()
+
+    def test_migrate_window_geometry_only_shrinks_and_keeps_position(self) -> None:
+        self.assertEqual(migrate_window_geometry("1040x650"), "940x600")
+        self.assertEqual(migrate_window_geometry("1280x760+30+40"), "940x600+30+40")
+        self.assertEqual(migrate_window_geometry("800x500+-8+0"), "800x500+-8+0")
+        self.assertEqual(migrate_window_geometry("1200x500"), "940x500")
+        self.assertEqual(migrate_window_geometry("garbage"), "940x600")
+        self.assertEqual(AppSettings().window_geometry, "940x600")
+
+    def test_legacy_geometry_is_reset_once_then_user_size_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root_dir = Path(tmp)
+            (root_dir / "config").mkdir()
+            (root_dir / "config" / "settings.json").write_text(
+                '{"window_geometry": "1280x760+10+20"}', encoding="utf-8"
+            )
+            app = App(project_root=root_dir)
+            try:
+                app.withdraw()
+                self.assertEqual(app.settings.layout_version, 2)
+                self.assertTrue(app.settings.window_geometry.startswith("940x600"))
+                # 已寫回磁碟：下次啟動不再遷移，使用者自行調大的視窗會被保留
+                persisted = app.storage.load_settings()
+                self.assertEqual(persisted.layout_version, 2)
+            finally:
+                app.scheduler.stop()
+                app.destroy()
+
+            persisted.window_geometry = "1200x700+0+0"
+            type(app.storage)(root_dir / "config").save_settings(persisted)
+            icons.clear_cache()
+            app2 = App(project_root=root_dir)
+            try:
+                app2.withdraw()
+                self.assertEqual(app2.settings.window_geometry, "1200x700+0+0")
+            finally:
+                app2.scheduler.stop()
+                app2.destroy()
+
+    def test_workbench_layout_add_row_and_stable_detail_updates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = App(project_root=Path(tmp))
+            try:
+                app.withdraw()
+                view = app.dashboard_view
+                multi = app.task_manager.add_task(
+                    TaskConfig(
+                        name="多模式工具",
+                        game="原神",
+                        tool_type="exe",
+                        executable_path=r"tools\a\A.exe",
+                        launch_modes=[
+                            {"label": "模式一", "arguments": "--a", "executable_override": ""},
+                            {"label": "模式二", "arguments": "--b", "executable_override": ""},
+                        ],
+                        selected_mode="模式一",
+                    )
+                )
+                single = app.task_manager.add_task(
+                    TaskConfig(name="單模式工具", game="絕區零", tool_type="exe", executable_path=r"tools\b\B.exe")
+                )
+                view.refresh()
+                app.update_idletasks()
+
+                # 日誌位於詳情面板下方（同一右欄、上下排列）
+                self.assertIs(view.detail_panel.master, view.right_col)
+                self.assertIs(view.log_panel.master, view.right_col)
+                self.assertEqual(int(view.detail_panel.grid_info()["row"]), 0)
+                self.assertEqual(int(view.log_panel.grid_info()["row"]), 1)
+                self.assertEqual(int(view.log_panel.grid_info()["column"]), 0)
+
+                # 清單末端新增入口：無篩選時顯示、篩選時隱藏
+                self.assertEqual(view.list_panel.add_row_btn.winfo_manager(), "grid")
+                view.list_panel.filter_var.set("不存在的關鍵字")
+                app.update_idletasks()
+                self.assertEqual(view.list_panel.add_row_btn.winfo_manager(), "")
+                view.list_panel.filter_var.set("")
+                app.update_idletasks()
+                self.assertEqual(view.list_panel.add_row_btn.winfo_manager(), "grid")
+
+                # 清單有多模式工具時，單模式工具也保留（停用的）模式列，切換不跳版
+                view.select_task(multi.id)
+                self.assertEqual(view.detail_panel.mode_row.winfo_manager(), "grid")
+                view.select_task(single.id)
+                self.assertEqual(view.detail_panel.mode_row.winfo_manager(), "grid")
+                self.assertEqual(view.detail_panel.mode_menu.cget("state"), "disabled")
+
+                # 差異更新：相同任務重複渲染時，不應再對元件呼叫 configure
+                detail = view.detail_panel
+                detail.render_task(app.task_manager.get_task(single.id), app.task_manager.get_status(single.id))
+                with patch.object(detail.title_lbl, "configure", wraps=detail.title_lbl.configure) as mock_cfg:
+                    detail.render_task(app.task_manager.get_task(single.id), app.task_manager.get_status(single.id))
+                    self.assertEqual(mock_cfg.call_count, 0)
+
+                # 日誌重載延後執行並合併連續切換
+                view.select_task(multi.id)
+                view.select_task(single.id)
+                self.assertIsNotNone(view._log_reload_after_id)
+                deadline = time.time() + 2.0
+                while view._log_reload_after_id is not None and time.time() < deadline:
+                    app.update()
+                    time.sleep(0.01)
+                self.assertEqual(view.log_panel.loaded_task_id, single.id)
+            finally:
+                app.scheduler.stop()
+                app.destroy()
 
 
 if __name__ == "__main__":

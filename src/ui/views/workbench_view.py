@@ -1,8 +1,8 @@
-﻿"""MaaEnd (MXU) 風格三欄一體化任務工作台（Nexora V1.2.0-beta.6）：
+﻿"""MaaEnd (MXU) 風格雙欄一體化任務工作台（Nexora V1.2.0-beta.7）：
 
-- 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、即時篩選、上下排序、Hover 回饋與佇列提示）
-- 中欄（TaskDetailPanel）：選中遊戲控制面板（快捷啟動模式切換、啟動每日、即時耗時、日誌開關與原工具介面）
-- 右欄（LogPanel）：可開關精簡即時日誌流（放大字體、5000 行上限、批次插入、層級/關鍵字搜尋、複製與匯出）
+- 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、即時篩選、上下排序、Hover 回饋、佇列提示與末端新增入口）
+- 右欄上方（TaskDetailPanel）：選中遊戲控制面板（快捷啟動模式切換、啟動每日、即時耗時、日誌開關與原工具介面）
+- 右欄下方（LogPanel）：可開關即時日誌流（5000 行上限、批次插入、層級/關鍵字搜尋、複製與匯出）
 """
 
 from __future__ import annotations
@@ -26,9 +26,16 @@ from src.utils.win_admin import open_in_explorer
 
 __all__ = ["GameListRow", "MAX_DISPLAYED_LOG_LINES", "WorkbenchView"]
 
+# 右欄垂直分配：先保留各自最小高度，剩餘空間詳情與日誌約 2：1
+_DETAIL_ROW_WEIGHT = 2
+_LOG_ROW_WEIGHT = 1
+_DETAIL_MIN_HEIGHT = 280
+_LOG_MIN_HEIGHT = 150
+_LOG_RELOAD_DELAY_MS = 10  # 切換遊戲後延後重載日誌，讓詳情面板先完成繪製
+
 
 class WorkbenchView(ctk.CTkFrame):
-    """MaaEnd 風格三欄任務工作台主頁面（組合左列表、中詳情、右日誌三個獨立元件）。"""
+    """MaaEnd 風格雙欄任務工作台主頁面（組合左列表、右上詳情、右下日誌三個獨立元件）。"""
 
     def __init__(
         self,
@@ -53,11 +60,18 @@ class WorkbenchView(ctk.CTkFrame):
         self._log_visible: bool = bool(initial_log_visible)
 
         self.selected_task_id: Optional[str] = None
+        self._log_reload_after_id: Optional[str] = None
 
+        # 兩欄：左側遊戲清單；右側上方詳情面板、下方即時日誌（可隱藏）
         self.grid_columnconfigure(0, weight=0, minsize=220)
-        self.grid_columnconfigure(1, weight=3, minsize=310)
-        self.grid_columnconfigure(2, weight=1, minsize=235)
+        self.grid_columnconfigure(1, weight=1, minsize=380)
         self.grid_rowconfigure(0, weight=1)
+
+        self.right_col = ctk.CTkFrame(self, fg_color=theme.BG_MAIN, corner_radius=0)
+        self.right_col.grid(row=0, column=1, sticky="nsew", padx=(3, 6), pady=6)
+        self.right_col.grid_columnconfigure(0, weight=1)
+        self.right_col.grid_rowconfigure(0, weight=_DETAIL_ROW_WEIGHT, minsize=_DETAIL_MIN_HEIGHT)
+        self.right_col.grid_rowconfigure(1, weight=_LOG_ROW_WEIGHT, minsize=_LOG_MIN_HEIGHT)
 
         self.list_panel = GameListPanel(
             self,
@@ -73,7 +87,7 @@ class WorkbenchView(ctk.CTkFrame):
         self.list_panel.grid(row=0, column=0, sticky="nsew", padx=(6, 3), pady=6)
 
         self.detail_panel = TaskDetailPanel(
-            self,
+            self.right_col,
             project_root=self.task_manager.project_root,
             on_toggle_daily=self._toggle_daily_selected,
             on_open_settings_gui=self._open_page_settings_selected,
@@ -83,17 +97,17 @@ class WorkbenchView(ctk.CTkFrame):
             on_select_mode=self._on_select_mode,
             on_toggle_log=self.toggle_log_panel,
         )
-        self.detail_panel.grid(row=0, column=1, sticky="nsew", padx=3, pady=6)
+        self.detail_panel.grid(row=0, column=0, sticky="nsew")
 
         self.log_panel = LogPanel(
-            self,
+            self.right_col,
             get_selected_task_id=lambda: self.selected_task_id,
             get_logs=self.task_manager.get_logs,
             on_clear=self._clear_logs,
             on_export=self._export_logs,
             on_close=lambda: self.set_log_visible(False),
         )
-        self.log_panel.grid(row=0, column=2, sticky="nsew", padx=(3, 6), pady=6)
+        self.log_panel.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
 
         self.set_log_visible(self._log_visible, notify=False)
         self.refresh()
@@ -131,15 +145,13 @@ class WorkbenchView(ctk.CTkFrame):
     def set_log_visible(self, visible: bool, notify: bool = True) -> None:
         self._log_visible = bool(visible)
         if self._log_visible:
-            self.grid_columnconfigure(1, weight=3, minsize=310)
-            self.grid_columnconfigure(2, weight=1, minsize=235)
-            self.detail_panel.grid_configure(padx=3)
-            self.log_panel.grid(row=0, column=2, sticky="nsew", padx=(3, 6), pady=6)
+            self.right_col.grid_rowconfigure(0, weight=_DETAIL_ROW_WEIGHT, minsize=_DETAIL_MIN_HEIGHT)
+            self.right_col.grid_rowconfigure(1, weight=_LOG_ROW_WEIGHT, minsize=_LOG_MIN_HEIGHT)
+            self.log_panel.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
         else:
             self.log_panel.grid_remove()
-            self.grid_columnconfigure(1, weight=1, minsize=310)
-            self.grid_columnconfigure(2, weight=0, minsize=0)
-            self.detail_panel.grid_configure(padx=(3, 6))
+            self.right_col.grid_rowconfigure(0, weight=1, minsize=_DETAIL_MIN_HEIGHT)
+            self.right_col.grid_rowconfigure(1, weight=0, minsize=0)
         self.detail_panel.set_log_visible_state(self._log_visible)
         if notify and self._on_log_visibility_changed is not None:
             self._on_log_visibility_changed(self._log_visible)
@@ -163,6 +175,7 @@ class WorkbenchView(ctk.CTkFrame):
             self.selected_task_id = tasks[0].id
 
         self.list_panel.render_tasks(tasks, self.selected_task_id, self.task_manager.get_status)
+        self.detail_panel.set_reserve_mode_row(any(len(t.get_modes()) > 1 for t in tasks))
         self._render_selected_detail()
         if self.log_panel.loaded_task_id != self.selected_task_id or (
             self.selected_task_id is None and self.log_panel.displayed_log_count == 0
@@ -177,8 +190,22 @@ class WorkbenchView(ctk.CTkFrame):
         self.selected_task_id = task_id
         self.list_panel.set_selected(task_id)
         self._render_selected_detail()
-        self.log_panel.reload()
         self.tick_runtime_ui()
+        self._schedule_log_reload()
+
+    def _schedule_log_reload(self) -> None:
+        """延後重載日誌：先讓詳情面板完成繪製，再填入日誌；連續快速切換只會重載最後一次。"""
+        if self._log_reload_after_id is not None:
+            try:
+                self.after_cancel(self._log_reload_after_id)
+            except Exception:
+                pass
+        self._log_reload_after_id = self.after(_LOG_RELOAD_DELAY_MS, self._run_scheduled_log_reload)
+
+    def _run_scheduled_log_reload(self) -> None:
+        self._log_reload_after_id = None
+        if self.winfo_exists():
+            self.log_panel.reload()
 
     def _move_selected_task(self, delta: int) -> None:
         if not self.selected_task_id:

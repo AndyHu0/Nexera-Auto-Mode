@@ -1,4 +1,4 @@
-"""任務工作台右欄：常駐即時日誌面板（5000 行上限裁剪、單次批次插入、層級/關鍵字過濾、複製與匯出）。"""
+"""任務工作台右下方：可開關即時日誌面板（5000 行上限裁剪、單次批次插入、層級/關鍵字過濾、複製與匯出）。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ MAX_DISPLAYED_LOG_LINES = 5000
 
 
 class LogPanel(ctk.CTkFrame):
-    """任務工作台右欄即時日誌面板。"""
+    """任務工作台右下方即時日誌面板（寬扁版型）。"""
 
     def __init__(
         self,
@@ -29,7 +29,10 @@ class LogPanel(ctk.CTkFrame):
             corner_radius=10,
             border_width=1,
             border_color=theme.BORDER_CARD,
+            height=1,
         )
+        # 高度完全由父層 grid 的 minsize 與權重決定，避免內容自身請求的高度壓過比例分配
+        self.grid_propagate(False)
         self._get_selected_task_id = get_selected_task_id
         self._get_logs = get_logs
         self._on_close = on_close
@@ -42,7 +45,7 @@ class LogPanel(ctk.CTkFrame):
         self.loaded_task_id: Optional[str] = None
 
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=1)
+        self.grid_rowconfigure(2, weight=1)
 
         head = theme.FlatFrame(self, fg_color=theme.BG_CARD)
         head.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
@@ -114,25 +117,30 @@ class LogPanel(ctk.CTkFrame):
             close_btn.grid(row=0, column=4)
             theme.attach_tooltip(close_btn, "隱藏即時日誌 (Ctrl+L)")
 
+        # 篩選列：層級分段按鈕與關鍵字搜尋並排，節省寬扁版型的垂直空間
+        tools = theme.FlatFrame(self, fg_color=theme.BG_CARD)
+        tools.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 4))
+        tools.grid_columnconfigure(1, weight=1)
+
         self.filter_seg = ctk.CTkSegmentedButton(
-            self,
+            tools,
             values=["全部", "警告與錯誤", "僅錯誤"],
             variable=self.level_filter_var,
             height=30,
             font=(theme.FONT_FAMILY, 12),
             command=lambda _: self.reload(),
         )
-        self.filter_seg.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 4))
+        self.filter_seg.grid(row=0, column=0, sticky="w", padx=(0, 6))
 
         self.search_entry = ctk.CTkEntry(
-            self,
+            tools,
             textvariable=self.log_search_var,
             placeholder_text="搜尋日誌關鍵字 (Ctrl+F)...",
             height=30,
             font=(theme.FONT_FAMILY, 13),
             bg_color=theme.BG_CARD,
         )
-        self.search_entry.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 4))
+        self.search_entry.grid(row=0, column=1, sticky="ew")
         self.log_search_var.trace_add("write", self._on_search_changed)
 
         self.log_box = ctk.CTkTextbox(
@@ -143,7 +151,7 @@ class LogPanel(ctk.CTkFrame):
             wrap="word",
             corner_radius=8,
         )
-        self.log_box.grid(row=3, column=0, sticky="nsew", padx=6, pady=(0, 4))
+        self.log_box.grid(row=2, column=0, sticky="nsew", padx=6, pady=(0, 4))
         self.log_box.configure(state="disabled")
         inner_tb = theme.get_inner_textbox(self.log_box)
         if inner_tb is not None:
@@ -151,7 +159,7 @@ class LogPanel(ctk.CTkFrame):
                 inner_tb.tag_config(level.value, foreground=color)
 
         foot = theme.FlatFrame(self, fg_color=theme.BG_CARD)
-        foot.grid(row=4, column=0, sticky="ew", padx=8, pady=(0, 6))
+        foot.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 6))
         foot.grid_columnconfigure(0, weight=1)
 
         self.footer_lbl = theme.FlatLabel(

@@ -279,6 +279,21 @@ class GameListPanel(ctk.CTkFrame):
         self.scroll.grid(row=2, column=0, sticky="nsew", padx=2, pady=(0, 2))
         self.scroll.grid_columnconfigure(0, weight=1)
 
+        # 清單末端的新增入口：把清單下方的空白變成可點擊的新增工具列（無篩選條件時才顯示）
+        self.add_row_btn = ctk.CTkButton(
+            self.scroll,
+            text="＋ 新增工具",
+            height=40,
+            corner_radius=10,
+            font=(theme.FONT_FAMILY, 13, "bold"),
+            fg_color="transparent",
+            hover_color=theme.BG_CARD_ALT,
+            text_color=theme.TEXT_SECONDARY,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+            command=on_add,
+        )
+
         self.queue_banner = theme.FlatLabel(
             self,
             text="",
@@ -373,6 +388,7 @@ class GameListPanel(ctk.CTkFrame):
     def _apply_filter(self) -> None:
         if not self._ordered_tasks:
             self._clear_no_match()
+            self.add_row_btn.grid_remove()
             self._update_move_buttons()
             return
         keyword = self.filter_var.get().strip().lower()
@@ -387,6 +403,11 @@ class GameListPanel(ctk.CTkFrame):
                 visible_idx += 1
             else:
                 row.grid_remove()
+
+        if keyword:
+            self.add_row_btn.grid_remove()
+        else:
+            self.add_row_btn.grid(row=visible_idx, column=0, sticky="ew", padx=2, pady=(6, 3))
 
         if visible_idx == 0:
             if self._no_match_lbl is None or not self._no_match_lbl.winfo_exists():
@@ -510,6 +531,11 @@ class GameListPanel(ctk.CTkFrame):
     def apply_theme_colors(self, selected_task_id: Optional[str]) -> None:
         self.run_all_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER)
         self.queue_banner.configure(fg_color=theme.ACCENT_SOFT, text_color=theme.ACCENT)
+        self.add_row_btn.configure(
+            hover_color=theme.BG_CARD_ALT,
+            text_color=theme.TEXT_SECONDARY,
+            border_color=theme.BORDER_CARD,
+        )
         if self._empty_hub_btn is not None and self._empty_hub_btn.winfo_exists():
             self._empty_hub_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER)
         self.set_selected(selected_task_id)

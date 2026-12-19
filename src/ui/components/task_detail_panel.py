@@ -1,4 +1,4 @@
-"""任務工作台中欄：選中遊戲控制面板（啟動每日／開啟頁面設定／項目資訊／輔助工具列）。"""
+"""任務工作台右欄上方：選中遊戲控制面板（啟動每日／開啟頁面設定／項目資訊／輔助工具列）。"""
 
 from __future__ import annotations
 
@@ -10,8 +10,11 @@ from src.models import TaskConfig, TaskStatus
 from src.ui import icons, theme
 
 
+_SINGLE_MODE_LABEL = "預設（僅一種模式）"
+
+
 class TaskDetailPanel(ctk.CTkFrame):
-    """任務工作台中欄控制面板。"""
+    """任務工作台右欄上方控制面板。"""
 
     def __init__(
         self,
@@ -31,13 +34,21 @@ class TaskDetailPanel(ctk.CTkFrame):
             corner_radius=10,
             border_width=1,
             border_color=theme.BORDER_CARD,
+            height=1,
         )
+        # 高度完全由父層 grid 的 minsize 與權重決定，避免內容自身請求的高度壓過比例分配
+        self.grid_propagate(False)
         self.project_root = project_root
         self._on_select_mode = on_select_mode
         self._on_toggle_log = on_toggle_log
         self._log_visible: bool = True
         self._updating_mode_ui: bool = False
         self._last_center_wrap_w: int = 0
+        # 差異更新快取：切換遊戲時只對「值真的改變」的元件呼叫 configure，避免多餘重繪造成畫面撕裂
+        self._cfg_cache: dict[int, dict[str, object]] = {}
+        # 清單中有任一多模式工具時，單模式工具也保留模式列高度，切換遊戲時版面不跳動
+        self._reserve_mode_row: bool = False
+        self._mode_placeholder: bool = False
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -93,7 +104,7 @@ class TaskDetailPanel(ctk.CTkFrame):
                 command=self._on_toggle_log,
             )
             self.log_toggle_btn.grid(row=0, column=2, sticky="e", padx=(8, 0))
-            theme.attach_tooltip(self.log_toggle_btn, "顯示／隱藏右側即時日誌面板 (Ctrl+L)")
+            theme.attach_tooltip(self.log_toggle_btn, "顯示／隱藏下方即時日誌面板 (Ctrl+L)")
 
         self.title_lbl = theme.FlatLabel(
             header,
@@ -442,52 +453,79 @@ class TaskDetailPanel(ctk.CTkFrame):
         if self._on_select_mode is not None:
             self._on_select_mode(mode_label)
 
+    def set_reserve_mode_row(self, reserve: bool) -> None:
+        """清單中有任一多模式工具時固定保留模式列，避免切換遊戲時版面高度跳動。"""
+        self._reserve_mode_row = bool(reserve)
+
+    def _cfg(self, widget: object, **kwargs: object) -> None:
+        """差異更新：僅在值與上次不同時才 configure，減少 CustomTkinter 多餘的 Canvas 重繪。"""
+        cache = self._cfg_cache.setdefault(id(widget), {})
+        changed = {k: v for k, v in kwargs.items() if k not in cache or cache[k] != v}
+        if not changed:
+            return
+        cache.update(changed)
+        widget.configure(**changed)  # type: ignore[attr-defined]
+
     def render_task(self, task: Optional[TaskConfig], status: Optional[TaskStatus] = None) -> None:
         if task is None:
-            self.game_badge.configure(
+            self._cfg(self.game_badge,
                 text=" Nexora ",
                 image=None,
                 fg_color=theme.ACCENT_SOFT,
                 text_color=theme.ACCENT,
             )
-            self.title_lbl.configure(text="尚未選擇遊戲工具")
-            self.status_lbl.configure(text="待機中", text_color=theme.TEXT_SECONDARY)
-            self.dot.configure(text_color="#6B7280")
-            self.daily_cmd_lbl.configure(text="請從左側新增工具，或點擊左下角「設定」下載開源工具。")
-            self.gui_cmd_lbl.configure(text="啟動原工具圖形介面以調整細項參數")
-            self.info_path_lbl.configure(text="-")
-            self.info_meta_lbl.configure(text="-")
-            self.info_notes_lbl.configure(text="-")
+            self._cfg(self.title_lbl, text="尚未選擇遊戲工具")
+            self._cfg(self.status_lbl, text="待機中", text_color=theme.TEXT_SECONDARY)
+            self._cfg(self.dot, text_color="#6B7280")
+            self._cfg(self.daily_cmd_lbl, text="請從左側新增工具，或點擊左下角「設定」下載開源工具。")
+            self._cfg(self.gui_cmd_lbl, text="啟動原工具圖形介面以調整細項參數")
+            self._cfg(self.info_path_lbl, text="-")
+            self._cfg(self.info_meta_lbl, text="-")
+            self._cfg(self.info_notes_lbl, text="-")
             self.mode_row.grid_remove()
             for btn in (self.daily_btn, self.gui_btn, self.folder_btn, self.edit_btn, self.delete_btn):
-                btn.configure(state="disabled")
+                self._cfg(btn, state="disabled")
             return
 
         vis = icons.get_game_visual(task.game, task.catalog_id)
         exe_path = task.resolved_executable_path(base_dir=self.project_root)
-        self.game_badge.configure(
+        self._cfg(self.game_badge,
             text=f"  {task.game}",
             image=icons.get_game_icon(task.game, task.catalog_id, size=16, executable_path=exe_path),
             fg_color=vis.soft_bg,
             text_color=vis.accent,
         )
-        self.title_lbl.configure(text=task.name)
+        self._cfg(self.title_lbl, text=task.name)
         for btn in (self.folder_btn, self.edit_btn, self.delete_btn):
-            btn.configure(state="normal")
+            self._cfg(btn, state="normal")
 
         modes = task.get_modes()
         active_mode = task.active_mode()
         if len(modes) > 1:
             labels = [m.label for m in modes]
             chosen = active_mode.label if active_mode else labels[0]
+            self._mode_placeholder = False
             self._updating_mode_ui = True
             try:
-                self.mode_menu.configure(values=labels)
-                self.mode_var.set(chosen)
+                self._cfg(self.mode_menu, values=labels)
+                if self.mode_var.get() != chosen:
+                    self.mode_var.set(chosen)
+            finally:
+                self._updating_mode_ui = False
+            self.mode_row.grid()
+        elif self._reserve_mode_row:
+            # 單一模式工具：以停用的占位選單保留模式列高度，切換遊戲時版面不跳動
+            self._mode_placeholder = True
+            self._updating_mode_ui = True
+            try:
+                self._cfg(self.mode_menu, values=[_SINGLE_MODE_LABEL])
+                if self.mode_var.get() != _SINGLE_MODE_LABEL:
+                    self.mode_var.set(_SINGLE_MODE_LABEL)
             finally:
                 self._updating_mode_ui = False
             self.mode_row.grid()
         else:
+            self._mode_placeholder = False
             self.mode_row.grid_remove()
 
         daily_exe = task.resolved_executable_path(
@@ -496,7 +534,7 @@ class TaskDetailPanel(ctk.CTkFrame):
         )
         daily_args = active_mode.arguments if active_mode else task.arguments
         daily_exe_name = Path(daily_exe).name if daily_exe else "-"
-        self.daily_cmd_lbl.configure(text=f"{daily_exe_name} {daily_args}".strip())
+        self._cfg(self.daily_cmd_lbl, text=f"{daily_exe_name} {daily_args}".strip())
 
         gui_mode = task.resolve_settings_gui_mode()
         gui_exe = task.resolved_executable_path(
@@ -504,13 +542,13 @@ class TaskDetailPanel(ctk.CTkFrame):
             mode_label=gui_mode.label if any(m.label == gui_mode.label for m in task.get_modes()) else None,
         )
         gui_exe_name = Path(gui_exe).name if gui_exe else daily_exe_name
-        self.gui_cmd_lbl.configure(text=f"啟動 {gui_exe_name} 原工具設定介面")
+        self._cfg(self.gui_cmd_lbl, text=f"啟動 {gui_exe_name} 原工具設定介面")
 
-        self.info_path_lbl.configure(text=task.executable_path or "-")
-        self.info_meta_lbl.configure(text=self.format_meta_text(task))
-        self.info_notes_lbl.configure(text=task.notes.strip() if task.notes.strip() else "無備註")
+        self._cfg(self.info_path_lbl, text=task.executable_path or "-")
+        self._cfg(self.info_meta_lbl, text=self.format_meta_text(task))
+        self._cfg(self.info_notes_lbl, text=task.notes.strip() if task.notes.strip() else "無備註")
         is_portable = bool(task.executable_path) and not Path(task.executable_path).is_absolute()
-        self.foot_hint_lbl.configure(text="可攜式路徑" if is_portable else "")
+        self._cfg(self.foot_hint_lbl, text="可攜式路徑" if is_portable else "")
 
         self.update_status(task, status or TaskStatus.IDLE)
 
@@ -521,42 +559,42 @@ class TaskDetailPanel(ctk.CTkFrame):
         last_exit_code: Optional[int] = None,
     ) -> None:
         color = theme.STATUS_COLORS.get(status, "#6B7280")
-        self.dot.configure(text_color=color)
-        self.status_lbl.configure(text=status.label, text_color=color)
-        self.info_meta_lbl.configure(text=self.format_meta_text(task, last_exit_code=last_exit_code))
+        self._cfg(self.dot, text_color=color)
+        self._cfg(self.status_lbl, text=status.label, text_color=color)
+        self._cfg(self.info_meta_lbl, text=self.format_meta_text(task, last_exit_code=last_exit_code))
 
         if status == TaskStatus.RUNNING:
-            self.daily_btn.configure(
+            self._cfg(self.daily_btn,
                 text="強制停止",
                 image=icons.get_icon("stop", size=14, color="#FFFCF0"),
                 fg_color=theme.DANGER,
                 hover_color=theme.DANGER_HOVER,
                 state="normal",
             )
-            self.gui_btn.configure(state="disabled")
-            self.mode_menu.configure(state="disabled")
+            self._cfg(self.gui_btn, state="disabled")
+            self._cfg(self.mode_menu, state="disabled")
         elif status == TaskStatus.QUEUED:
-            self.daily_btn.configure(
+            self._cfg(self.daily_btn,
                 text="取消排隊",
                 image=icons.get_icon("x", size=14, color="#FFFCF0"),
                 fg_color=theme.WARNING,
                 hover_color=theme.WARNING_HOVER,
                 state="normal",
             )
-            self.gui_btn.configure(state="disabled")
-            self.mode_menu.configure(state="disabled")
+            self._cfg(self.gui_btn, state="disabled")
+            self._cfg(self.mode_menu, state="disabled")
         elif status == TaskStatus.STOPPING:
-            self.daily_btn.configure(
+            self._cfg(self.daily_btn,
                 text="中止中...",
                 image=icons.get_icon("clock", size=14, color="#FFFCF0"),
                 fg_color=theme.WARNING,
                 hover_color=theme.WARNING_HOVER,
                 state="disabled",
             )
-            self.gui_btn.configure(state="disabled")
-            self.mode_menu.configure(state="disabled")
+            self._cfg(self.gui_btn, state="disabled")
+            self._cfg(self.mode_menu, state="disabled")
         else:
-            self.daily_btn.configure(
+            self._cfg(self.daily_btn,
                 text="啟動每日",
                 image=icons.get_icon("play", size=14, color="#FFFCF0"),
                 fg_color=theme.ACCENT,
@@ -564,8 +602,11 @@ class TaskDetailPanel(ctk.CTkFrame):
                 text_color="#FFFCF0",
                 state="normal",
             )
-            self.gui_btn.configure(state="normal")
-            self.mode_menu.configure(state="normal")
+            self._cfg(self.gui_btn, state="normal")
+            self._cfg(self.mode_menu, state="normal")
+
+        if self._mode_placeholder:
+            self._cfg(self.mode_menu, state="disabled")
 
     def update_runtime(
         self,
@@ -580,7 +621,7 @@ class TaskDetailPanel(ctk.CTkFrame):
         mins, secs = divmod(rem, 60)
         elapsed_str = f"{hours:02d}:{mins:02d}:{secs:02d}" if hours > 0 else f"{mins:02d}:{secs:02d}"
         limit_str = f" / {task.timeout_minutes:02d}:00" if task.timeout_minutes > 0 else ""
-        self.status_lbl.configure(text=f"{status.label} · {elapsed_str}{limit_str}")
+        self._cfg(self.status_lbl, text=f"{status.label} · {elapsed_str}{limit_str}")
 
     def set_log_visible_state(self, visible: bool) -> None:
         self._log_visible = bool(visible)
@@ -604,6 +645,7 @@ class TaskDetailPanel(ctk.CTkFrame):
             )
 
     def apply_theme_colors(self, task: Optional[TaskConfig], status: Optional[TaskStatus]) -> None:
+        self._cfg_cache.clear()
         self.set_log_visible_state(self._log_visible)
         if task is not None:
             vis = icons.get_game_visual(task.game, task.catalog_id)
@@ -626,3 +668,5 @@ class TaskDetailPanel(ctk.CTkFrame):
             self.update_status(task, status)
         else:
             self.daily_btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER, text_color="#FFFCF0")
+        # 主題色已被直接改寫，清除差異更新快取以確保下次渲染完整套用
+        self._cfg_cache.clear()
