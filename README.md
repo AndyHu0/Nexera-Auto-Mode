@@ -18,7 +18,7 @@
      - **明日方舟**：MAA (`MaaAssistantArknights/MaaAssistantArknights`)
      - **明日方舟：終末地**：MaaEnd (`MaaEnd/MaaEnd`)、ok-end-field (`AliceJump/ok-end-field`)
      - **絕區零**：OneDragon (`OneDragon-Anything/ZenlessZoneZero-OneDragon`)
-     - **鳴潮**：ok-ww (`ok-oldking/ok-wuthering-waves`，支援切換 Global / China 發行套件)
+     - **鳴潮**：ok-ww (`ok-oldking/ok-wuthering-waves`，固定使用 Global 發行套件)
      - **異環 NTE**：ok-nte (`BnanZ0/ok-nte`)
    - 支援「**收納本機既有資料夾**」：將您電腦已設好的工具一鍵複製收納進 `tools/`，並自動轉為**可攜式相對路徑**，整個資料夾搬到其他電腦可直接執行。
 2. **雙欄任務工作台**
