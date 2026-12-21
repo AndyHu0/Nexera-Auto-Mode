@@ -247,6 +247,10 @@ class ScheduleRule:
     time_hhmm: str = "04:05"
     last_triggered_key: Optional[str] = None
     last_triggered_at: Optional[str] = None
+    # 規則啟用或排程內容（時間／星期／頻率）最後變更的時間；錯過判斷以此為下限，避免新規則誤報。
+    enabled_at: Optional[str] = None
+    # 已提示過「錯過」的應觸發時間鍵（YYYY-MM-DD HH:MM），避免同一次錯過重複提示。
+    last_missed_notified: Optional[str] = None
 
     def normalized_weekdays(self) -> list[int]:
         days = sorted({int(d) for d in self.weekdays if 0 <= int(d) <= 6})

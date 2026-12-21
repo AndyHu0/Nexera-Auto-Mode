@@ -84,7 +84,18 @@ class App(ctk.CTk):
                     payload={"rule_id": rule.id, "count": count},
                 )
             ),
+            on_missed=lambda items: self.task_manager.event_queue.put(
+                UIEvent(
+                    kind="schedule_missed",
+                    payload={
+                        "items": [(rule.name, due.strftime("%m-%d %H:%M")) for rule, due in items],
+                    },
+                )
+            ),
         )
+        self._missed_notice: Optional[ctk.CTkFrame] = None
+        self._missed_notice_items: list[tuple[str, str]] = []
+        self._missed_notice_after_id: Optional[str] = None
 
         self._nav_buttons: dict[str, ctk.CTkButton] = {}
         self._nav_meta: dict[str, tuple[str, str]] = {
@@ -657,6 +668,74 @@ class App(ctk.CTk):
             self.mini_status_dot.configure(text_color=theme.TEXT_MUTED)
             self._mini_status_tooltip_text = "狀態：全部待機中"
 
+    def _show_missed_notice(self, items: list[tuple[str, str]]) -> None:
+        """錯過排程的非打擾提示：右下角小卡片，可手動關閉，20 秒後自動收起；不會自動補跑任務。"""
+        if not items:
+            return
+        self._missed_notice_items.extend(items)
+        if self._missed_notice is not None:
+            self._missed_notice.destroy()
+            self._missed_notice = None
+        if self._missed_notice_after_id is not None:
+            try:
+                self.after_cancel(self._missed_notice_after_id)
+            except Exception:
+                pass
+            self._missed_notice_after_id = None
+
+        shown = self._missed_notice_items
+        parts = [f"「{name}」應於 {when}" for name, when in shown[:3]]
+        if len(shown) > 3:
+            parts.append(f"等 {len(shown)} 筆")
+        text = (
+            "定時排程錯過：" + "、".join(parts) + "。\n"
+            "Nexora 未運行或電腦睡眠，已略過，未自動補跑（可於「定時排程」頁手動執行）。"
+        )
+
+        card = ctk.CTkFrame(
+            self,
+            fg_color=theme.BG_CARD,
+            border_width=1,
+            border_color=theme.BORDER_CARD,
+            corner_radius=8,
+        )
+        card.place(relx=1.0, rely=1.0, x=-16, y=-16, anchor="se")
+        ctk.CTkLabel(
+            card,
+            text=text,
+            font=(theme.FONT_FAMILY, 12),
+            text_color=theme.TEXT_PRIMARY,
+            justify="left",
+            wraplength=420,
+        ).grid(row=0, column=0, padx=(12, 6), pady=10, sticky="w")
+        ctk.CTkButton(
+            card,
+            text="關閉",
+            width=56,
+            height=28,
+            corner_radius=6,
+            font=(theme.FONT_FAMILY, 12),
+            fg_color=theme.NEUTRAL_BTN_HOVER,
+            hover_color=theme.BORDER_CARD,
+            text_color=theme.TEXT_PRIMARY,
+            command=self._dismiss_missed_notice,
+        ).grid(row=0, column=1, padx=(0, 10), pady=10)
+        card.lift()
+        self._missed_notice = card
+        self._missed_notice_after_id = self.after(20000, self._dismiss_missed_notice)
+
+    def _dismiss_missed_notice(self) -> None:
+        if self._missed_notice_after_id is not None:
+            try:
+                self.after_cancel(self._missed_notice_after_id)
+            except Exception:
+                pass
+            self._missed_notice_after_id = None
+        if self._missed_notice is not None:
+            self._missed_notice.destroy()
+            self._missed_notice = None
+        self._missed_notice_items = []
+
     def _poll_events(self) -> None:
         events = self.task_manager.drain_events(max_items=150)
         log_batch: list[LogEntry] = []
@@ -683,6 +762,8 @@ class App(ctk.CTk):
                     self.scheduler_view.refresh()
                 else:
                     self._scheduler_dirty = True
+            elif ev.kind == "schedule_missed":
+                self._show_missed_notice(list(ev.payload.get("items", [])))
 
         if log_batch and self.dashboard_view is not None:
             self.dashboard_view.append_log_entries(log_batch)

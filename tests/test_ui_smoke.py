@@ -11,7 +11,7 @@ from unittest.mock import patch
 import customtkinter as ctk
 
 import main as app_main
-from src.models import AppSettings, ScheduleRule, TaskConfig, migrate_window_geometry
+from src.models import AppSettings, ScheduleRule, TaskConfig, UIEvent, migrate_window_geometry
 from src.ui import icons, theme
 from src.ui.app import App
 from src.ui.dialogs.schedule_dialog import ScheduleDialog
@@ -321,6 +321,31 @@ class TestFeedbackLayout(unittest.TestCase):
                     self.assertTrue(tk_default.called, "Tk 預設處理仍應被呼叫（保留 stderr 輸出）")
                 self.assertIn("回呼內的錯誤", "\n".join(r.getMessage() + (r.exc_text or "") for r in captured.records) + str(captured.records[0].exc_info))
                 self.assertTrue(app.winfo_exists())
+            finally:
+                app.scheduler.stop()
+                app.destroy()
+
+    def test_missed_schedule_event_shows_dismissible_notice_without_running_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = App(project_root=Path(tmp))
+            try:
+                app.withdraw()
+                app.task_manager.event_queue.put(
+                    UIEvent(kind="schedule_missed", payload={"items": [("每日一條龍", "12-20 04:05")]})
+                )
+                app._poll_events()
+                self.assertIsNotNone(app._missed_notice)
+                self.assertTrue(app._missed_notice.winfo_exists())
+                self.assertEqual(app.task_manager.get_queue_snapshot(), [])  # 不自動補跑
+                # 第二次錯過疊加在同一張提示上，不重複建立
+                app.task_manager.event_queue.put(
+                    UIEvent(kind="schedule_missed", payload={"items": [("每週", "12-21 04:05")]})
+                )
+                app._poll_events()
+                self.assertEqual(len(app._missed_notice_items), 2)
+                app._dismiss_missed_notice()
+                self.assertIsNone(app._missed_notice)
+                self.assertEqual(app._missed_notice_items, [])
             finally:
                 app.scheduler.stop()
                 app.destroy()

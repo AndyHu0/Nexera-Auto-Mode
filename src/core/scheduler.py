@@ -1,4 +1,8 @@
-"""輕量級純 Python 定時排程引擎（支援每日／每週與多任務順序觸發）。"""
+"""輕量級純 Python 定時排程引擎（支援每日／每週與多任務順序觸發）。
+
+錯過排程的處理策略：僅提示、不自動補跑。若某規則的應觸發時間已過、但沒有對應的觸發紀錄
+（Nexora 未運行、電腦睡眠等），會寫入日誌並透過 on_missed 通知 UI，不會自動執行任務。
+"""
 
 from __future__ import annotations
 
@@ -16,6 +20,14 @@ logger = logging.getLogger(__name__)
 
 # 排程迴圈每秒執行一次；同一種錯誤持續發生時，每隔這麼久才再記一次，避免日誌被洗版。
 _ERROR_LOG_INTERVAL_SEC = 300.0
+# 錯過判斷的寬限：應觸發時間過了整整一分鐘（evaluate_at 每秒輪詢，一分鐘內必定有機會觸發）才算錯過。
+_MISSED_GRACE = timedelta(seconds=60)
+# 錯過檢查的間隔（掛在排程迴圈上，睡眠喚醒後最遲一分鐘內會檢查）。
+_MISSED_CHECK_INTERVAL = timedelta(seconds=60)
+# 往回回溯的最大天數（每週規則最多需要 7 天即可找到上一個應觸發日）。
+_LOOKBACK_DAYS = 8
+
+MissedItem = tuple[ScheduleRule, datetime]
 
 
 def parse_hhmm(time_hhmm: str) -> Optional[tuple[int, int]]:
@@ -59,18 +71,72 @@ def compute_next_run(rule: ScheduleRule, now: Optional[datetime] = None) -> Opti
     return None
 
 
+def _parse_stamp(text: Optional[str]) -> Optional[datetime]:
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(text, fmt)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def latest_due_occurrence(rule: ScheduleRule, now: datetime) -> Optional[datetime]:
+    """回傳 now 之前最近一次「已過寬限、應該觸發」的時間點；規則停用或無任務時回傳 None。"""
+    if not rule.enabled or not rule.task_ids:
+        return None
+    parsed = parse_hhmm(rule.time_hhmm)
+    if parsed is None:
+        return None
+    hour, minute = parsed
+    allowed_days = set(rule.normalized_weekdays()) if rule.frequency == "weekly" else set(range(7))
+    for offset in range(0, _LOOKBACK_DAYS + 1):
+        day = (now - timedelta(days=offset)).date()
+        if day.weekday() not in allowed_days:
+            continue
+        candidate = datetime(day.year, day.month, day.day, hour, minute)
+        if candidate + _MISSED_GRACE <= now:
+            return candidate
+    return None
+
+
+def find_missed_occurrences(rules: list[ScheduleRule], now: datetime) -> list[MissedItem]:
+    """找出應觸發但沒有觸發紀錄、且尚未提示過的規則。
+
+    判斷依據：應觸發時間晚於「規則啟用時間」與「上次觸發時間」中較晚者。
+    沒有任何啟用／觸發紀錄的舊規則不判斷，避免對新建或從未觸發過的規則誤報。
+    """
+    missed: list[MissedItem] = []
+    for rule in rules:
+        due = latest_due_occurrence(rule, now)
+        if due is None:
+            continue
+        stamps = [s for s in (_parse_stamp(rule.enabled_at), _parse_stamp(rule.last_triggered_at)) if s is not None]
+        if not stamps:
+            continue
+        if due <= max(stamps):
+            continue
+        if rule.last_missed_notified == due.strftime("%Y-%m-%d %H:%M"):
+            continue
+        missed.append((rule, due))
+    return missed
+
+
 class SchedulerEngine:
-    """背景每 1 秒輪詢排程規則，時間到達即依序派發任務至 TaskManager。"""
+    """背景每 1 秒輪詢排程規則，時間到達即依序派發任務至 TaskManager；每分鐘檢查錯過的排程。"""
 
     def __init__(
         self,
         storage: ConfigStorage,
         task_manager: TaskManager,
         on_triggered: Optional[Callable[[ScheduleRule, int], None]] = None,
+        on_missed: Optional[Callable[[list[MissedItem]], None]] = None,
     ) -> None:
         self.storage = storage
         self.task_manager = task_manager
         self.on_triggered = on_triggered
+        self.on_missed = on_missed
         self._lock = threading.RLock()
         self._rules: list[ScheduleRule] = self.storage.load_schedules()
         self._stop_event = threading.Event()
@@ -91,6 +157,8 @@ class SchedulerEngine:
 
     def add_rule(self, rule: ScheduleRule) -> ScheduleRule:
         with self._lock:
+            if rule.enabled:
+                rule.enabled_at = now_str()
             self._rules.append(rule)
             self.storage.save_schedules(self._rules)
         return rule
@@ -101,9 +169,23 @@ class SchedulerEngine:
                 if existing.id == updated.id:
                     updated.last_triggered_key = existing.last_triggered_key
                     updated.last_triggered_at = existing.last_triggered_at
+                    updated.last_missed_notified = existing.last_missed_notified
+                    schedule_changed = (
+                        existing.enabled != updated.enabled
+                        or existing.frequency != updated.frequency
+                        or existing.time_hhmm.strip() != updated.time_hhmm.strip()
+                        or existing.normalized_weekdays() != updated.normalized_weekdays()
+                    )
+                    # 排程內容或啟用狀態變更時，從這一刻起才開始判斷錯過，避免把修改前的時段誤報為錯過。
+                    if updated.enabled and schedule_changed:
+                        updated.enabled_at = now_str()
+                    else:
+                        updated.enabled_at = existing.enabled_at
                     self._rules[idx] = updated
                     break
             else:
+                if updated.enabled:
+                    updated.enabled_at = now_str()
                 self._rules.append(updated)
             self.storage.save_schedules(self._rules)
 
@@ -117,6 +199,8 @@ class SchedulerEngine:
             for rule in self._rules:
                 if rule.id == rule_id:
                     rule.enabled = enabled
+                    if enabled:
+                        rule.enabled_at = now_str()
                     self.storage.save_schedules(self._rules)
                     break
 
@@ -178,6 +262,26 @@ class SchedulerEngine:
 
         return triggered
 
+    def check_missed(self, now: datetime) -> list[MissedItem]:
+        """檢查錯過的排程：寫入日誌並通知 UI，但不自動補跑。同一次錯過只會提示一次。"""
+        with self._lock:
+            missed = find_missed_occurrences(self._rules, now)
+            if not missed:
+                return []
+            for rule, due in missed:
+                rule.last_missed_notified = due.strftime("%Y-%m-%d %H:%M")
+            self.storage.save_schedules(self._rules)
+
+        for rule, due in missed:
+            logger.warning(
+                "定時排程「%s」應於 %s 執行但未執行（Nexora 未運行或電腦睡眠），未自動補跑。",
+                rule.name,
+                due.strftime("%Y-%m-%d %H:%M"),
+            )
+        if self.on_missed is not None:
+            self.on_missed(missed)
+        return missed
+
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -191,11 +295,20 @@ class SchedulerEngine:
             self._thread.join(timeout=2.0)
 
     def _loop(self) -> None:
+        next_missed_check = datetime.min  # 啟動時立即檢查一次
         while not self._stop_event.is_set():
+            now = datetime.now()
             try:
-                self.evaluate_at(datetime.now())
+                self.evaluate_at(now)
             except Exception as exc:
                 self._log_loop_error(exc)
+            if now >= next_missed_check:
+                # 以牆上時鐘計時：睡眠喚醒後時間跳躍，下一輪就會檢查。
+                next_missed_check = now + _MISSED_CHECK_INTERVAL
+                try:
+                    self.check_missed(now)
+                except Exception as exc:
+                    self._log_loop_error(exc)
             self._stop_event.wait(1.0)
 
     def _log_loop_error(self, exc: Exception) -> None:

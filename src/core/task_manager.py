@@ -338,7 +338,7 @@ class TaskManager:
             if current == TaskStatus.QUEUED:
                 return False, f"任務「{task.name}」已在排隊佇列中。"
 
-            if self.settings.serialize_execution and not force_parallel and self._runners:
+            if self.settings.serialize_execution and not force_parallel and self._must_queue_locked():
                 self._pending_queue.append(task_id)
                 if mode_override is not None:
                     self._queued_mode_overrides[task_id] = mode_override
@@ -351,7 +351,7 @@ class TaskManager:
                 self._set_status_locked(task_id, TaskStatus.QUEUED)
                 self._append_log_locked(
                     task_id,
-                    "目前有其他任務執行中，已自動加入防衝突排隊佇列。",
+                    "目前有其他任務執行或等待中（含跨遊戲冷卻），已自動加入防衝突排隊佇列。",
                     source="system",
                     level=LogLevel.SYSTEM,
                 )
@@ -373,7 +373,7 @@ class TaskManager:
                 if current in {TaskStatus.RUNNING, TaskStatus.STOPPING, TaskStatus.QUEUED}:
                     continue
 
-                if not self._runners and enqueued == 0:
+                if enqueued == 0 and not self._must_queue_locked():
                     self._append_log_locked(
                         tid,
                         f"由「{reason}」觸發啟動。",
@@ -465,6 +465,10 @@ class TaskManager:
     # ------------------------------------------------------------------
     # 內部狀態機與回呼
     # ------------------------------------------------------------------
+    def _must_queue_locked(self) -> bool:
+        """已有任務執行中、佇列非空或仍在跨遊戲冷卻中時，新任務一律排入佇列尾端（先進先出）。"""
+        return bool(self._runners or self._pending_queue or self._cooldown_until > time.monotonic())
+
     def _remove_from_queue_locked(self, task_id: str) -> None:
         self._queued_mode_overrides.pop(task_id, None)
         self._queued_skip_post_kill.discard(task_id)
