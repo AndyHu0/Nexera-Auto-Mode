@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
-import os
 from pathlib import Path
 import re
 from typing import Any, Optional
+
+from src.storage import write_text_atomic
 
 
 @dataclass
@@ -40,13 +41,7 @@ class LoadedToolConfig:
 # 無損讀寫輔助函式
 # ------------------------------------------------------------------
 def _write_text_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fp:
-        fp.write(text)
-        fp.flush()
-        os.fsync(fp.fileno())
-    os.replace(tmp, path)
+    write_text_atomic(path, text)
 
 
 def _read_json_safe(path: Path) -> Optional[dict[str, Any]]:
@@ -63,9 +58,56 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     _write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
+_YAML_LEADING_SPECIAL = frozenset("-?:,&*!|>'\"%@`")
+_YAML_ALWAYS_QUOTE_CHARS = frozenset("#{}[]'\"")
+
+
+def _split_yaml_value_and_comment(rest: str) -> tuple[str, str]:
+    """將 YAML 鍵後方的內容切分為 (值字串, 保留前導空白之行尾註解)，避開引號內部的 #。"""
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(rest)
+    while i < n:
+        ch = rest[i]
+        if in_single:
+            if ch == "'":
+                if i + 1 < n and rest[i + 1] == "'":
+                    i += 2
+                    continue
+                in_single = False
+        elif in_double:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+        else:
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch == "#" and (i == 0 or rest[i - 1].isspace()):
+                # 連同 # 前方的空白一起歸入 comment，以便無損寫回
+                ws_start = i
+                while ws_start > 0 and rest[ws_start - 1].isspace():
+                    ws_start -= 1
+                return rest[:ws_start].strip(), rest[ws_start:]
+        i += 1
+    return rest.strip(), ""
+
+
 def _parse_yaml_scalar(raw: str) -> Any:
     val = raw.strip()
-    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+    if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+        return val[1:-1].replace("''", "'")
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        try:
+            decoded = json.loads(val)
+            if isinstance(decoded, str):
+                return decoded
+        except json.JSONDecodeError:
+            pass
         return val[1:-1]
     low = val.lower()
     if low == "true":
@@ -81,7 +123,18 @@ def _format_yaml_scalar(val: Any) -> str:
     s = str(val)
     if s == "":
         return "''"
-    if any(ch in s for ch in ("#", ":", "{", "}", "[", "]")) and not re.match(r"^[A-Za-z]:\\", s):
+    if "\n" in s or "\r" in s:
+        return json.dumps(s, ensure_ascii=False)
+    is_win_path = bool(re.match(r"^[A-Za-z]:\\", s))
+    needs_quote = (
+        s != s.strip()
+        or s[0] in _YAML_LEADING_SPECIAL
+        or any(ch in _YAML_ALWAYS_QUOTE_CHARS for ch in s)
+        or ": " in s
+        or s.endswith(":")
+        or (":" in s and not is_win_path)
+    )
+    if needs_quote:
         escaped = s.replace("'", "''")
         return f"'{escaped}'"
     return s
@@ -96,9 +149,7 @@ def _read_yaml_kv(text: str) -> dict[str, Any]:
         if not m:
             continue
         key = m.group(1)
-        rest = m.group(2)
-        # 去除行尾註解（避開引號內或路徑內不含 " #" 的部分）
-        val_part = re.split(r"\s+#", rest, maxsplit=1)[0].strip()
+        val_part, _comment = _split_yaml_value_and_comment(m.group(2))
         result[key] = _parse_yaml_scalar(val_part)
     return result
 
@@ -112,13 +163,8 @@ def _update_yaml_kv_lossless(text: str, updates: dict[str, Any]) -> str:
         m = re.match(r"^([A-Za-z0-9_]+)\s*:\s*(.*)$", line)
         if m and m.group(1) in updates:
             key = m.group(1)
-            rest = m.group(2)
             seen.add(key)
-            # 保留原本的行尾註解
-            comment = ""
-            cm = re.search(r"(\s+#.*)$", rest)
-            if cm:
-                comment = cm.group(1)
+            _val_part, comment = _split_yaml_value_and_comment(m.group(2))
             formatted = _format_yaml_scalar(updates[key])
             new_lines.append(f"{key}: {formatted}{comment}")
         else:

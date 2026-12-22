@@ -287,7 +287,30 @@ class SettingsView(ctk.CTkFrame):
         self.storage.save_settings(self.settings)
         self._show_status_feedback("✅ 已自動儲存", theme.SUCCESS, auto_clear_ms=2500)
 
+    def flush_pending_auto_save(self) -> None:
+        """立即寫入尚未執行的防抖自動存檔，避免使用者在 600ms 內關閉視窗遺失變更。"""
+        if self._auto_save_after_id is None:
+            return
+        try:
+            self.after_cancel(self._auto_save_after_id)
+        except Exception:
+            pass
+        self._auto_save_after_id = None
+        if self.winfo_exists():
+            self._flush_auto_save()
+
+    def has_active_tool_jobs(self) -> bool:
+        return self.tools_section.has_active_jobs() if self.tools_section is not None else False
+
+    def cancel_active_tool_jobs(self) -> None:
+        if self.tools_section is not None:
+            self.tools_section.cancel_active_jobs()
+
     def _on_destroy(self, _event: object = None) -> None:
+        try:
+            self.flush_pending_auto_save()
+        except Exception:
+            pass
         for aid in (self._auto_save_after_id, self._header_status_after_id):
             if aid is not None:
                 try:

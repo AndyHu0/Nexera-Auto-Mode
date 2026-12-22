@@ -889,6 +889,11 @@ class FlatButton(FlatLabel):
             self._apply_button_visual()
         return res
 
+    def cget(self, key: str) -> Any:
+        if key == "state":
+            return self._btn_state
+        return super().cget(key)
+
 
 class FlatCheckBox(FlatLabel):
     """零 Canvas 的輕量勾選方塊（單一 Win32 HWND），雙向同步 BooleanVar。"""

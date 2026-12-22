@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 import shutil
+import stat
+import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+import urllib.error
+import urllib.request
 import zipfile
 
 import py7zr
@@ -22,6 +27,10 @@ from src.core.tool_installer import (
     ReleaseAsset,
     ReleaseInfo,
     ToolInstaller,
+    _SafeRedirectHandler,
+    _is_7z_link_entry,
+    _list_7z_names,
+    _list_tar_names,
     extract_archive,
     filter_and_sort_assets,
     apply_github_proxy,
@@ -313,6 +322,94 @@ class TestExtractionSafety(unittest.TestCase):
                 extract_archive(archive, dest)
             self.assertFalse((root / "escaped_7z").exists())
 
+    def test_zip_symlink_entry_is_rejected_before_extraction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "symlink.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                info = zipfile.ZipInfo("link_dir")
+                info.create_system = 3  # Unix
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                zf.writestr(info, "/etc")
+                zf.writestr("link_dir/payload.txt", "boom")
+            dest = root / "dest"
+            with self.assertRaisesRegex(RuntimeError, "連結檔"):
+                extract_archive(archive, dest)
+            self.assertFalse((dest / "link_dir").exists())
+
+    def test_7z_and_tar_and_py7zr_symlink_entries_are_rejected_before_extraction(self) -> None:
+        # 1) _is_7z_link_entry 精準辨識符號連結／硬連結／重解析點，且不誤殺一般檔
+        self.assertFalse(_is_7z_link_entry({"Path": "a.txt", "Attributes": "A"}))
+        self.assertFalse(_is_7z_link_entry({"Path": "dir", "Attributes": "D"}))
+        self.assertFalse(_is_7z_link_entry({"Path": "a.txt", "Attributes": "A_ -rw-r--r--"}))
+        self.assertTrue(_is_7z_link_entry({"Path": "lnk", "Symbolic Link": "C:\\Windows"}))
+        self.assertTrue(_is_7z_link_entry({"Path": "hlnk", "Hard Link": "other.exe"}))
+        self.assertTrue(_is_7z_link_entry({"Path": "junc", "Attributes": "DL"}))
+        self.assertTrue(_is_7z_link_entry({"Path": "ulnk", "Attributes": "A_ lrwxrwxrwx"}))
+        self.assertTrue(_is_7z_link_entry({"Path": "mlnk", "Mode": "lrwxrwxrwx"}))
+
+        # 2) _list_7z_names 帶 -p 且在發現連結條目時立刻拒絕
+        fake_slt = (
+            b"----------\n"
+            b"Path = evil_link\n"
+            b"Attributes = DL\n"
+            b"Symbolic Link = C:\\Windows\\System32\n\n"
+        )
+        with patch("src.core.tool_installer._run_cmd_cancellable", return_value=(0, fake_slt, b"")) as mock_run:
+            with self.assertRaisesRegex(RuntimeError, "連結檔"):
+                _list_7z_names("7zr.exe", Path("a.7z"), 0)
+            self.assertIn("-p", mock_run.call_args.args[0])
+
+        # 3) _list_tar_names 透過 tar -tvf 發現連結條目時立刻拒絕
+        with patch(
+            "src.core.tool_installer._run_cmd_cancellable",
+            return_value=(0, b"lrwxrwxrwx 0 root root 0 Jan 1 00:00 link -> /etc/passwd\n", b""),
+        ) as mock_tar:
+            with self.assertRaisesRegex(RuntimeError, "連結檔"):
+                _list_tar_names("tar.exe", Path("a.7z"), 0)
+            self.assertEqual(mock_tar.call_count, 1)  # 未進入 -tf
+
+        # 4) py7zr 回退分支同樣在解壓前拒絕 symlink
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_info = MagicMock(filename="foo", is_symlink=True, is_junction=False)
+            fake_zf = MagicMock()
+            fake_zf.__enter__.return_value = fake_zf
+            fake_zf.list.return_value = [fake_info]
+            with (
+                patch("src.core.tool_installer.find_bundled_7z_binary", return_value=None),
+                patch("py7zr.SevenZipFile", return_value=fake_zf),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "連結檔"):
+                    extract_archive(Path(tmp) / "fake.7z", Path(tmp) / "out")
+            fake_zf.extractall.assert_not_called()
+
+    def test_7z_fallback_resets_partial_files_in_dest_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            (src / "ok.txt").write_text("clean", encoding="utf-8")
+            archive = root / "ok.7z"
+            with py7zr.SevenZipFile(archive, "w") as zf:
+                zf.writeall(src, arcname="pkg")
+
+            dest = root / "out"
+
+            def _failing_7z_extract(cmd, *_a, **_k):
+                if cmd[1] == "l":
+                    return (0, b"----------\nPath = pkg/ok.txt\nAttributes = A\n\n", b"")
+                # 模擬 7zr 解壓到一半留下殘留檔後失敗
+                (dest / "half_corrupt.bin").write_text("junk", encoding="utf-8")
+                return (2, b"", b"crc error")
+
+            with (
+                patch("src.core.tool_installer.find_bundled_7z_binary", return_value="7zr.exe"),
+                patch("src.core.tool_installer._run_cmd_cancellable", side_effect=_failing_7z_extract),
+            ):
+                extract_archive(archive, dest)
+            self.assertFalse((dest / "half_corrupt.bin").exists())
+            self.assertTrue((dest / "pkg" / "ok.txt").is_file())
+
 
 class TestAtomicUpgrade(unittest.TestCase):
     """升級改為「暫存區驗證通過後才原子切換」：任何失敗都不得動到既有安裝。"""
@@ -496,6 +593,91 @@ class TestAtomicUpgrade(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "tools"):
             self.installer.import_local_folder(self.tmp, tool=self.tool)  # self.tmp 包含 hub/tools
 
+    def test_http_proxy_requires_sha256_before_download(self) -> None:
+        install_dir = self._seed_v1()
+        v2 = self._make_zip("v2.zip", {"BetterGI.exe": "v2"})
+        asset_no_hash = ReleaseAsset(v2.name, "https://github.com/org/repo/releases/download/v2/v2.zip", 100, sha256="")
+
+        with patch.object(self.installer, "_download_file") as dl:
+            with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                self.installer.install_from_release(
+                    self.tool, self.release, asset_no_hash, lambda _t, _r: None, threading.Event(), github_proxy="http://proxy.example/"
+                )
+            dl.assert_not_called()
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+
+        # 有 SHA-256 時 http 代理可放行並完成驗證安裝
+        good_hash = hashlib.sha256(v2.read_bytes()).hexdigest()
+        asset_with_hash = ReleaseAsset(v2.name, "https://github.com/org/repo/releases/download/v2/v2.zip", 100, sha256=good_hash)
+        with patch.object(self.installer, "_download_file", side_effect=lambda u, d, p, c: shutil.copy2(v2, d)):
+            self.installer.install_from_release(
+                self.tool, self.release, asset_with_hash, lambda _t, _r: None, threading.Event(), github_proxy="http://proxy.example/"
+            )
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v2")
+
+    def test_per_tool_lock_rejects_concurrent_install(self) -> None:
+        v2 = self._make_zip("v2.zip", {"BetterGI.exe": "v2"})
+        lock = self.installer._get_tool_lock(self.tool.id)
+        lock.acquire()
+        try:
+            self.assertTrue(self.installer.has_active_installs())
+            with self.assertRaisesRegex(RuntimeError, "正在安裝或更新中"):
+                self._install(v2)
+        finally:
+            lock.release()
+        self.assertFalse(self.installer.has_active_installs())
+
+    def test_staging_readonly_files_are_cleaned_up_on_failure(self) -> None:
+        install_dir = self._seed_v1()
+        bad_zip = self._make_zip("ro_bad.zip", {"readonly.txt": "no exe"})
+
+        def _extract_and_mark_ro(archive_path, dest_dir, cancel_event=None):
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            f = dest_dir / "readonly.txt"
+            f.write_text("locked", encoding="utf-8")
+            os.chmod(f, stat.S_IREAD)
+
+        with patch("src.core.tool_installer.extract_archive", side_effect=_extract_and_mark_ro):
+            with self.assertRaises(RuntimeError):
+                self._install(bad_zip)
+        self.assertEqual((install_dir / "BetterGI.exe").read_text(encoding="utf-8"), "v1")
+        self._no_leftovers()
+
+    def test_is_tool_running_detects_task_manager_python_script_in_tool_dir(self) -> None:
+        tool_dir = self.root / "tools" / "bettergi"
+        tool_dir.mkdir(parents=True, exist_ok=True)
+        script = tool_dir / "run.py"
+        script.write_text("import time\ntime.sleep(15)\n", encoding="utf-8")
+
+        task = self.installer.task_manager.add_task(
+            TaskConfig(
+                name="PyScript",
+                game="原神",
+                tool_type="python",
+                executable_path=str(script),
+                working_dir=str(tool_dir),
+                python_interpreter=sys.executable,
+                catalog_id="bettergi",
+            )
+        )
+        self.installer.task_manager.start_task(task.id)
+        try:
+            self.assertTrue(self.installer.is_tool_running(tool_dir, tool_id="bettergi"))
+        finally:
+            self.installer.task_manager.stop_all(wait_timeout=5.0)
+        self.assertFalse(self.installer.is_tool_running(tool_dir, tool_id="bettergi"))
+
+    def test_download_file_rejects_truncated_response(self) -> None:
+        fake_resp = MagicMock()
+        fake_resp.headers = {"Content-Length": "100"}
+        fake_resp.read.side_effect = [b"0123456789", b""]
+        fake_resp.__enter__.return_value = fake_resp
+        dest = self.tmp / "truncated.zip"
+
+        with patch("src.core.tool_installer._open_url", return_value=fake_resp):
+            with self.assertRaisesRegex(RuntimeError, "下載檔案不完整"):
+                self.installer._download_file("https://github.com/a/b.zip", dest, lambda _t, _r: None, threading.Event())
+
 
 class TestIntegrityHelpers(unittest.TestCase):
     def test_proxy_must_be_http_or_https(self) -> None:
@@ -522,6 +704,20 @@ class TestIntegrityHelpers(unittest.TestCase):
         self.assertTrue(is_newer_version("v1.2.1", "v1.2"))
         self.assertTrue(is_newer_version("nightly-b", "nightly-a"))  # 無法解析數字 → 字串不同即視為更新
         self.assertFalse(is_newer_version("nightly", "nightly"))
+
+    def test_safe_redirect_handler_blocks_downgrade_and_non_http_schemes(self) -> None:
+        req = urllib.request.Request("https://github.com/org/repo/releases/download/v1/a.zip")
+        strict = _SafeRedirectHandler(allow_http=False)
+        self.assertIsNotNone(strict.redirect_request(req, None, 302, "Found", {}, "https://objects.githubusercontent.com/a.zip"))
+        for bad_target in ("http://evil.example/a.zip", "file:///C:/Windows/win.ini", "ftp://evil.example/a.zip"):
+            with self.assertRaises(urllib.error.URLError, msg=bad_target):
+                strict.redirect_request(req, None, 302, "Found", {}, bad_target)
+
+        http_allowed = _SafeRedirectHandler(allow_http=True)
+        self.assertIsNotNone(http_allowed.redirect_request(req, None, 302, "Found", {}, "http://mirror.example/a.zip"))
+        for bad_target in ("file:///C:/secret", "ftp://evil.example/a.zip"):
+            with self.assertRaises(urllib.error.URLError, msg=bad_target):
+                http_allowed.redirect_request(req, None, 302, "Found", {}, bad_target)
 
 
 if __name__ == "__main__":

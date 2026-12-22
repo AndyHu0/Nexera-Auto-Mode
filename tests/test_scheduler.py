@@ -154,6 +154,59 @@ class TestQueueOrderDuringCooldown(unittest.TestCase):
             self.assertEqual(trace.read_text(encoding="utf-8").splitlines(), ["A", "B", "C", "D"])
             mgr.stop_all(wait_timeout=5)
 
+    def test_cancelling_last_queued_task_clears_cooldown_and_allows_immediate_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            s_fast = tmp_path / "fast.py"
+            s_fast.write_text("print('ok', flush=True)\n", encoding="utf-8")
+
+            storage = ConfigStorage(tmp_path / "config")
+            mgr = TaskManager(storage, AppSettings(serialize_execution=True, cooldown_seconds=20), project_root=tmp_path)
+            tA = mgr.add_task(TaskConfig(name="A", game="G", tool_type="python", executable_path=str(s_fast), python_interpreter=sys.executable))
+            tB = mgr.add_task(TaskConfig(name="B", game="G", tool_type="python", executable_path=str(s_fast), python_interpreter=sys.executable))
+            tC = mgr.add_task(TaskConfig(name="C", game="G", tool_type="python", executable_path=str(s_fast), python_interpreter=sys.executable))
+
+            mgr.enqueue_tasks([tA.id, tB.id], reason="測試")
+            self.assertTrue(_wait_until(lambda: mgr.get_status(tA.id) == TaskStatus.SUCCESS, timeout=6.0))
+            # A 完成後應進入冷卻且 B 在佇列中
+            self.assertTrue(_wait_until(lambda: mgr.get_runtime_snapshot()["cooldown_remaining"] > 0.5, timeout=2.0))
+
+            # 取消最後一個排隊中的 B → 冷卻必須立即清除
+            self.assertTrue(mgr.stop_task(tB.id))
+            snap = mgr.get_runtime_snapshot()
+            self.assertEqual(snap["queue_ids"], [])
+            self.assertEqual(snap["cooldown_remaining"], 0.0)
+
+            # 立即手動啟動 C 不應卡在已取消的舊冷卻
+            ok, _ = mgr.start_task(tC.id)
+            self.assertTrue(ok)
+            self.assertTrue(_wait_until(lambda: mgr.get_status(tC.id) == TaskStatus.SUCCESS, timeout=5.0))
+            mgr.stop_all(wait_timeout=5)
+
+    def test_stop_all_invalidates_previous_cooldown_generation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            s_fast = tmp_path / "fast.py"
+            s_fast.write_text("print('ok', flush=True)\n", encoding="utf-8")
+
+            storage = ConfigStorage(tmp_path / "config")
+            mgr = TaskManager(storage, AppSettings(serialize_execution=True, cooldown_seconds=1), project_root=tmp_path)
+            tA = mgr.add_task(TaskConfig(name="A", game="G", tool_type="python", executable_path=str(s_fast), python_interpreter=sys.executable))
+            tB = mgr.add_task(TaskConfig(name="B", game="G", tool_type="python", executable_path=str(s_fast), python_interpreter=sys.executable))
+            tC = mgr.add_task(TaskConfig(name="C", game="G", tool_type="python", executable_path=str(s_fast), python_interpreter=sys.executable))
+
+            mgr.enqueue_tasks([tA.id, tB.id], reason="第一輪")
+            self.assertTrue(_wait_until(lambda: mgr.get_runtime_snapshot()["cooldown_remaining"] > 0.1, timeout=5.0))
+            gen_before = mgr._cooldown_gen
+            mgr.stop_all(wait_timeout=5)
+            self.assertGreater(mgr._cooldown_gen, gen_before)
+            self.assertEqual(mgr.get_runtime_snapshot()["cooldown_remaining"], 0.0)
+
+            # 等待原本 1 秒冷卻時間過後，B 絕不可被舊冷卻執行緒喚醒
+            time.sleep(1.2)
+            self.assertEqual(mgr.get_status(tB.id), TaskStatus.STOPPED)
+            self.assertEqual(mgr.get_status(tC.id), TaskStatus.IDLE)
+
 
 class TestMissedSchedules(unittest.TestCase):
     """錯過排程：提示、不補跑；避免新規則、未觸發規則與同一次錯過的誤報。"""

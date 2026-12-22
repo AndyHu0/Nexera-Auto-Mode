@@ -119,6 +119,45 @@ class TestWatchdogCooldownAndNotifier(unittest.TestCase):
         self.assertTrue(notifier.should_notify(TaskStatus.FAILED))
         self.assertTrue(notifier.should_notify(TaskStatus.TIMEOUT))
 
+    def test_notifier_validates_urls_tokens_and_redacts_secrets_in_errors(self) -> None:
+        import urllib.error
+
+        with patch("urllib.request.urlopen") as mock_open:
+            for bad_url in (
+                "http://discord.com/api/webhooks/1/secret",
+                "file:///C:/Windows/win.ini",
+                "ftp://example.com/hook",
+                "https://discord.com/api/webhooks/1/has space",
+            ):
+                ok, msg = send_discord_webhook(bad_url, "T", "B")
+                self.assertFalse(ok, msg=bad_url)
+                self.assertNotIn("secret", msg)
+
+            for bad_tok in ("not-a-token", "123:abc/inject", "123:abc?x=1", "123:abc def"):
+                ok, msg = send_telegram_message(bad_tok, "456", "Hi")
+                self.assertFalse(ok, msg=bad_tok)
+                self.assertNotIn("inject", msg)
+            mock_open.assert_not_called()
+
+        # 若底層例外夾帶完整 URL / bot token，回傳訊息不得洩漏任何機密
+        secret_hook = "https://discord.com/api/webhooks/999/SUPER_SECRET_HOOK"
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=RuntimeError(f"failed calling {secret_hook}"),
+        ):
+            ok, msg = send_discord_webhook(secret_hook, "T", "B")
+            self.assertFalse(ok)
+            self.assertNotIn("SUPER_SECRET_HOOK", msg)
+
+        secret_tok = "123456:SUPER_SECRET_BOT_TOKEN"
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=urllib.error.URLError(f"boom https://api.telegram.org/bot{secret_tok}/sendMessage"),
+        ):
+            ok, msg = send_telegram_message(secret_tok, "456", "Hi")
+            self.assertFalse(ok)
+            self.assertNotIn("SUPER_SECRET_BOT_TOKEN", msg)
+
     def test_skip_post_kill_prevents_cleanup_in_gui_settings_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

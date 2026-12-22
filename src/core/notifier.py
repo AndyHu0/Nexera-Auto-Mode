@@ -4,14 +4,31 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from typing import Optional
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from src.models import AppSettings, TaskConfig, TaskStatus, now_str
 
 logger = logging.getLogger(__name__)
+
+_TELEGRAM_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
+_URL_SECRET_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_TG_BOT_SECRET_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+", re.IGNORECASE)
+
+
+def _redact_secrets(text: object, secrets: tuple[str, ...] = ()) -> str:
+    """遮蔽錯誤訊息中的 webhook URL、bot token 與任意網址，避免機密寫入日誌。"""
+    cleaned = str(text or "")
+    for secret in secrets:
+        if secret:
+            cleaned = cleaned.replace(secret, "<redacted>")
+    cleaned = _TG_BOT_SECRET_RE.sub("bot<redacted>", cleaned)
+    cleaned = _URL_SECRET_RE.sub("<redacted-url>", cleaned)
+    return cleaned
 
 
 _EMBED_COLORS: dict[TaskStatus, int] = {
@@ -43,6 +60,11 @@ def send_discord_webhook(
     url = (webhook_url or "").strip()
     if not url:
         return False, "未設定 Discord Webhook URL。"
+    if any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False, "Discord Webhook URL 格式無效（不可包含空白或控制字元）。"
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return False, "Discord Webhook URL 必須為有效的 https:// 網址。"
     payload = {
         "username": "Nexora",
         "embeds": [
@@ -72,9 +94,9 @@ def send_discord_webhook(
     except urllib.error.HTTPError as exc:
         return False, f"Discord Webhook 發送失敗（HTTP {exc.code}）。"
     except urllib.error.URLError as exc:
-        return False, f"無法連線至 Discord：{exc.reason}"
+        return False, f"無法連線至 Discord：{_redact_secrets(exc.reason, (url,))}"
     except Exception as exc:
-        return False, f"Discord 發送發生例外：{exc}"
+        return False, f"Discord 發送發生例外（{type(exc).__name__}）：{_redact_secrets(exc, (url,))}"
 
 
 def send_telegram_message(
@@ -87,6 +109,8 @@ def send_telegram_message(
     cid = (chat_id or "").strip()
     if not token or not cid:
         return False, "未完整填寫 Telegram Bot Token 與 Chat ID。"
+    if not _TELEGRAM_TOKEN_RE.match(token):
+        return False, "Telegram Bot Token 格式無效（預期格式為 數字:權杖字串）。"
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {"chat_id": cid, "text": text}
@@ -105,13 +129,13 @@ def send_telegram_message(
             body = json.loads(resp.read().decode("utf-8", errors="replace"))
             if body.get("ok"):
                 return True, "Telegram 通知發送成功。"
-            return False, f"Telegram API 錯誤：{body.get('description', '未知錯誤')}"
+            return False, f"Telegram API 錯誤：{_redact_secrets(body.get('description', '未知錯誤'), (token, url))}"
     except urllib.error.HTTPError as exc:
         return False, f"Telegram 發送失敗（HTTP {exc.code}）。"
     except urllib.error.URLError as exc:
-        return False, f"無法連線至 Telegram：{exc.reason}"
+        return False, f"無法連線至 Telegram：{_redact_secrets(exc.reason, (token, url))}"
     except Exception as exc:
-        return False, f"Telegram 發送發生例外：{exc}"
+        return False, f"Telegram 發送發生例外（{type(exc).__name__}）：{_redact_secrets(exc, (token, url))}"
 
 
 class Notifier:

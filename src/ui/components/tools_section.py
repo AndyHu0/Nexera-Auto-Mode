@@ -39,6 +39,7 @@ class ToolsSection:
         self._on_tasks_mutated = on_tasks_mutated
         self._on_status_feedback = on_status_feedback
         self.tool_rows: list[CatalogToolRow] = []
+        self._custom_import_busy: bool = False
 
         card = create_section_card(
             parent,
@@ -186,6 +187,13 @@ class ToolsSection:
     def get_proxy(self) -> str:
         return self.proxy_var.get().strip()
 
+    def has_active_jobs(self) -> bool:
+        return self._custom_import_busy or any(row.is_busy() for row in self.tool_rows)
+
+    def cancel_active_jobs(self) -> None:
+        for row in self.tool_rows:
+            row.request_cancel()
+
     def refresh_tools(self) -> None:
         for row in self.tool_rows:
             row.refresh_install_state()
@@ -259,6 +267,7 @@ class ToolsSection:
             return
 
         installer = self._installer
+        self._custom_import_busy = True
 
         def _worker() -> None:
             try:
@@ -287,5 +296,7 @@ class ToolsSection:
                         0,
                         lambda: messagebox.showerror("收納失敗", err, parent=self._host.winfo_toplevel()),
                     )
+            finally:
+                self._custom_import_busy = False
 
         threading.Thread(target=_worker, name="ImportCustomTool", daemon=True).start()

@@ -53,6 +53,63 @@ class TestLogTailer(unittest.TestCase):
             finally:
                 tailer.stop()
 
+    def test_partial_line_and_split_utf8_multibyte_char_are_buffered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            log_file = base / "app.log"
+            log_file.write_bytes(b"")
+
+            captured: list[str] = []
+            tailer = LogTailer(
+                base_dir=str(base),
+                pattern="app.log",
+                on_line=captured.append,
+                poll_interval=0.1,
+            )
+            tailer.start()
+            try:
+                raw_line = "INFO 繁體中文完整日誌\n".encode("utf-8")
+                # 刻意在 3-byte UTF-8 中文字元中間切開寫入
+                split_at = len("INFO ".encode("utf-8")) + 1
+                with open(log_file, "ab") as fp:
+                    fp.write(raw_line[:split_at])
+                    fp.flush()
+                time.sleep(0.25)
+                # 尚未收到換行，不可輸出半截亂碼
+                self.assertEqual(captured, [])
+
+                with open(log_file, "ab") as fp:
+                    fp.write(raw_line[split_at:])
+                    fp.flush()
+                self.assertTrue(_wait_until(lambda: captured == ["INFO 繁體中文完整日誌"]))
+            finally:
+                tailer.stop()
+
+    def test_rotation_drains_remaining_old_file_tail_before_switching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            old_log = base / "run_1.log"
+            old_log.write_text("seed\n", encoding="utf-8")
+
+            captured: list[str] = []
+            tailer = LogTailer(
+                base_dir=str(base),
+                pattern="run_*.log",
+                on_line=captured.append,
+                poll_interval=0.5,
+            )
+            tailer._snapshot_existing_files()
+
+            # 在同一次輪詢前同時追加舊檔尾行並建立新輪替檔
+            with open(old_log, "a", encoding="utf-8") as fp:
+                fp.write("OLD_FINAL_LINE\n")
+            time.sleep(0.05)
+            new_log = base / "run_2.log"
+            new_log.write_text("NEW_FIRST_LINE\n", encoding="utf-8")
+
+            tailer._read_new_lines()
+            self.assertEqual(captured, ["OLD_FINAL_LINE", "NEW_FIRST_LINE"])
+
 
 if __name__ == "__main__":
     unittest.main()

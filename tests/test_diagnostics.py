@@ -187,6 +187,35 @@ class TestSingleInstance(unittest.TestCase):
         inst.acquire()
         self.assertFalse(inst.focus_existing())  # 本行程沒有 "Nexora " 開頭的可見視窗
 
+    def test_release_removes_pid_file_and_win32_ctypes_declare_64bit_types(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        from src.ui import icons
+        from src.utils import single_instance, win_admin
+
+        pid_file = self.root_a / "config" / ".instance.pid"
+        inst = self._new(self.root_a, pid_file=pid_file)
+        self.assertTrue(inst.acquire())
+        self.assertTrue(pid_file.exists())
+        inst.release()
+        self.assertFalse(pid_file.exists())
+
+        shell32 = win_admin._get_shell32()
+        self.assertEqual(shell32.ShellExecuteW.restype, ctypes.c_void_p)
+        self.assertIsNotNone(shell32.ShellExecuteW.argtypes)
+
+        k32 = single_instance._get_kernel32()
+        u32 = single_instance._get_user32()
+        self.assertEqual(k32.CreateMutexW.restype, wintypes.HANDLE)
+        self.assertEqual(u32.SetForegroundWindow.argtypes, [wintypes.HWND])
+        self.assertEqual(u32.IsIconic.argtypes, [wintypes.HWND])
+
+        iu32, igdi32, ishell32 = icons._get_win32_icon_dlls()
+        self.assertEqual(iu32.GetDC.restype, wintypes.HDC)
+        self.assertIsNotNone(igdi32.GetDIBits.argtypes)
+        self.assertIsNotNone(ishell32.ExtractIconExW.argtypes)
+
 
 if __name__ == "__main__":
     unittest.main()

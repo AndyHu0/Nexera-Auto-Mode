@@ -7,6 +7,32 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Optional
+
+_SHELL32: Optional[Any] = None
+
+
+def _get_shell32() -> Any:
+    """回傳具備完整 64 位元 argtypes/restype 宣告的模組專屬 shell32 WinDLL。"""
+    global _SHELL32
+    if _SHELL32 is None:
+        from ctypes import wintypes
+
+        dll = ctypes.WinDLL("shell32", use_last_error=True)
+        dll.IsUserAnAdmin.argtypes = []
+        dll.IsUserAnAdmin.restype = wintypes.BOOL
+        dll.ShellExecuteW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+        ]
+        # 64 位元下 HINSTANCE 為指標大小，避免預設 c_int 溢位為負數導致 ret > 32 誤判
+        dll.ShellExecuteW.restype = ctypes.c_void_p
+        _SHELL32 = dll
+    return _SHELL32
 
 
 def is_admin() -> bool:
@@ -14,7 +40,7 @@ def is_admin() -> bool:
     if os.name != "nt":
         return False
     try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        return bool(_get_shell32().IsUserAnAdmin())
     except Exception:
         return False
 
@@ -38,7 +64,7 @@ def relaunch_as_admin(script_path: str | Path) -> bool:
         cwd = str(script.parent)
 
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(
+        ret = _get_shell32().ShellExecuteW(
             None,
             "runas",
             launcher,
@@ -46,7 +72,7 @@ def relaunch_as_admin(script_path: str | Path) -> bool:
             cwd,
             1,
         )
-        return int(ret) > 32
+        return int(ret or 0) > 32
     except Exception:
         return False
 
@@ -57,7 +83,7 @@ def launch_elevated_detached(executable: str, arguments: str = "", working_dir: 
         return False, "非 Windows 環境不支援 UAC 提權啟動。"
     try:
         cwd = working_dir or str(Path(executable).parent)
-        ret = ctypes.windll.shell32.ShellExecuteW(
+        ret = _get_shell32().ShellExecuteW(
             None,
             "runas",
             executable,
@@ -65,7 +91,7 @@ def launch_elevated_detached(executable: str, arguments: str = "", working_dir: 
             cwd or None,
             1,
         )
-        code = int(ret)
+        code = int(ret or 0)
         if code > 32:
             return True, "已透過 UAC 獨立啟動目標程式（因跨權限限制無法擷取 stdout，建議改用外部日誌檔追蹤或以管理員重啟本整合器）。"
         if code == 5:

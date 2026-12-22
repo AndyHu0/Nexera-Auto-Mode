@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 import socket
 import string
+import threading
 from typing import Any, Optional
 
 from src.core.config_adapters import BaseConfigAdapter, build_all_adapters
+from src.storage import write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -221,36 +223,34 @@ class MachineProfileManager:
         self.project_root = Path(project_root).resolve()
         self.profile_path = self.config_dir / "machine_profiles.json"
         self.machine_id = get_machine_id()
+        self._lock = threading.RLock()
 
     def _read_all(self) -> dict[str, dict[str, str]]:
-        if not self.profile_path.is_file():
-            return {}
-        try:
-            raw = json.loads(self.profile_path.read_text(encoding="utf-8"))
-            machines = raw.get("machines", {}) if isinstance(raw, dict) else {}
-            if not isinstance(machines, dict):
+        with self._lock:
+            if not self.profile_path.is_file():
                 return {}
-            return {
-                str(k): {str(tk): str(tv) for tk, tv in v.items()}
-                for k, v in machines.items()
-                if isinstance(v, dict)
-            }
-        except Exception:
-            return {}
+            try:
+                raw = json.loads(self.profile_path.read_text(encoding="utf-8-sig"))
+                machines = raw.get("machines", {}) if isinstance(raw, dict) else {}
+                if not isinstance(machines, dict):
+                    return {}
+                return {
+                    str(k): {str(tk): str(tv) for tk, tv in v.items()}
+                    for k, v in machines.items()
+                    if isinstance(v, dict)
+                }
+            except Exception:
+                return {}
 
     def _write_all(self, machines: dict[str, dict[str, str]]) -> None:
-        self.config_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.profile_path.with_suffix(".json.tmp")
-        payload = {"machines": machines}
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fp:
-            fp.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-            fp.flush()
-            os.fsync(fp.fileno())
-        os.replace(tmp, self.profile_path)
+        with self._lock:
+            payload = {"machines": machines}
+            write_text_atomic(self.profile_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
     def get_machine_paths(self, machine_id: Optional[str] = None) -> dict[str, str]:
         mid = machine_id or self.machine_id
-        return dict(self._read_all().get(mid, {}))
+        with self._lock:
+            return dict(self._read_all().get(mid, {}))
 
     def record_tool_path(self, tool_id: str, exe_path: str, machine_id: Optional[str] = None) -> None:
         """在使用者儲存設定時同步記住「目前這台電腦」的遊戲路徑。"""
@@ -260,37 +260,39 @@ class MachineProfileManager:
         if not cleaned:
             return
         mid = machine_id or self.machine_id
-        data = self._read_all()
-        data.setdefault(mid, {})[tool_id] = cleaned
-        self._write_all(data)
+        with self._lock:
+            data = self._read_all()
+            data.setdefault(mid, {})[tool_id] = cleaned
+            self._write_all(data)
 
     def snapshot_existing_adapter_paths(self, machine_id: Optional[str] = None) -> dict[str, str]:
         """從已初始化的工具設定檔抓取當前本機存在的遊戲路徑並存檔。"""
         mid = machine_id or self.machine_id
-        data = self._read_all()
-        machine_map = data.setdefault(mid, {})
-        adapters: dict[str, BaseConfigAdapter] = {a.tool_id: a for a in build_all_adapters(self.project_root)}
-        changed = False
+        with self._lock:
+            data = self._read_all()
+            machine_map = data.setdefault(mid, {})
+            adapters: dict[str, BaseConfigAdapter] = {a.tool_id: a for a in build_all_adapters(self.project_root)}
+            changed = False
 
-        for tool_id, (field_key, _, _) in GAME_DETECT_SPECS.items():
-            if tool_id in machine_map:
-                continue
-            adapter = adapters.get(tool_id)
-            if adapter is None:
-                continue
-            loaded = adapter.load()
-            if not loaded.initialized:
-                continue
-            for f in loaded.fields:
-                if f.key == field_key and isinstance(f.value, str) and f.value.strip():
-                    if Path(f.value.strip()).is_file():
-                        machine_map[tool_id] = f.value.strip()
-                        changed = True
-                    break
+            for tool_id, (field_key, _, _) in GAME_DETECT_SPECS.items():
+                if tool_id in machine_map:
+                    continue
+                adapter = adapters.get(tool_id)
+                if adapter is None:
+                    continue
+                loaded = adapter.load()
+                if not loaded.initialized:
+                    continue
+                for f in loaded.fields:
+                    if f.key == field_key and isinstance(f.value, str) and f.value.strip():
+                        if Path(f.value.strip()).is_file():
+                            machine_map[tool_id] = f.value.strip()
+                            changed = True
+                        break
 
-        if changed:
-            self._write_all(data)
-        return dict(machine_map)
+            if changed:
+                self._write_all(data)
+            return dict(machine_map)
 
     def apply_current_machine_profile(self, machine_id: Optional[str] = None) -> list[str]:
         """啟動時自動套用這台電腦先前記憶的遊戲路徑至各工具設定檔（不破壞其他電腦的紀錄）。"""
@@ -337,31 +339,32 @@ class MachineProfileManager:
         if not detected:
             return {}
 
-        data = self._read_all()
-        machine_map = data.setdefault(mid, {})
-        adapters: dict[str, BaseConfigAdapter] = {a.tool_id: a for a in build_all_adapters(self.project_root)}
-        updated: dict[str, str] = {}
+        with self._lock:
+            data = self._read_all()
+            machine_map = data.setdefault(mid, {})
+            adapters: dict[str, BaseConfigAdapter] = {a.tool_id: a for a in build_all_adapters(self.project_root)}
+            updated: dict[str, str] = {}
 
-        for tool_id, exe_path in detected.items():
-            field_key = GAME_DETECT_SPECS[tool_id][0]
-            adapter = adapters.get(tool_id)
-            if adapter is None:
-                continue
-            loaded = adapter.load()
-            if not loaded.initialized:
-                machine_map[tool_id] = exe_path
-                updated[tool_id] = exe_path
-                continue
-            current_val = next((str(f.value) for f in loaded.fields if f.key == field_key), "").strip()
-            if overwrite_existing or not current_val or not Path(current_val).is_file():
-                try:
-                    adapter.save({field_key: exe_path})
-                except Exception as exc:
-                    logger.warning("套用 %s 的本機遊戲路徑失敗：%s", tool_id, exc)
-                machine_map[tool_id] = exe_path
-                updated[tool_id] = exe_path
-            elif not machine_map.get(tool_id):
-                machine_map[tool_id] = current_val
+            for tool_id, exe_path in detected.items():
+                field_key = GAME_DETECT_SPECS[tool_id][0]
+                adapter = adapters.get(tool_id)
+                if adapter is None:
+                    continue
+                loaded = adapter.load()
+                if not loaded.initialized:
+                    machine_map[tool_id] = exe_path
+                    updated[tool_id] = exe_path
+                    continue
+                current_val = next((str(f.value) for f in loaded.fields if f.key == field_key), "").strip()
+                if overwrite_existing or not current_val or not Path(current_val).is_file():
+                    try:
+                        adapter.save({field_key: exe_path})
+                    except Exception as exc:
+                        logger.warning("套用 %s 的本機遊戲路徑失敗：%s", tool_id, exc)
+                    machine_map[tool_id] = exe_path
+                    updated[tool_id] = exe_path
+                elif not machine_map.get(tool_id):
+                    machine_map[tool_id] = current_val
 
-        self._write_all(data)
-        return updated
+            self._write_all(data)
+            return updated

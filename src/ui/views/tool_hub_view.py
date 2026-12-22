@@ -111,8 +111,15 @@ class _CatalogToolMixin:
         threading.Thread(target=_worker, name=f"Check-{self.tool.id}", daemon=True).start()
 
     def _on_check_error(self, message: str) -> None:
-        self.check_btn.configure(state="normal", text=" 檢查版本")
+        self.check_btn.configure(state="disabled" if self._busy else "normal", text=" 檢查版本")
         self.status_label.configure(text=f"查詢失敗：{message}", text_color=theme.DANGER)
+
+    def is_busy(self) -> bool:
+        return bool(self._busy)
+
+    def request_cancel(self) -> None:
+        if self._busy:
+            self._cancel_event.set()
 
     def start_install_if_idle(self) -> bool:
         """若目前未在執行任務則觸發下載安裝，供批次安裝呼叫。"""
@@ -498,7 +505,7 @@ class CatalogToolRow(_CatalogToolMixin, theme.FlatFrame):
         self._release = release
         self._assets = assets
         self._asset_label_map = {a.display_label: a for a in assets}
-        self.check_btn.configure(state="normal", text=" 檢查版本")
+        self.check_btn.configure(state="disabled" if self._busy else "normal", text=" 檢查版本")
         if assets:
             labels = [a.display_label for a in assets]
             self.asset_var.set(labels[0])

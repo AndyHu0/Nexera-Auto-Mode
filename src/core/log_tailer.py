@@ -48,6 +48,11 @@ def classify_log_level(line: str, default: LogLevel = LogLevel.INFO) -> LogLevel
     return default
 
 
+_READ_CHUNK_BYTES = 256 * 1024
+_MAX_BYTES_PER_POLL = 1024 * 1024
+_MAX_PENDING_LINE_BYTES = 64 * 1024
+
+
 class LogTailer:
     """追蹤外部 GUI 工具寫入磁碟的最新日誌檔，並逐行回呼。"""
 
@@ -66,6 +71,7 @@ class LogTailer:
         self._thread: Optional[threading.Thread] = None
         self._current_file: Optional[Path] = None
         self._offset: int = 0
+        self._pending_bytes: bytes = b""
         self._initial_files: dict[str, int] = {}
 
     def _resolve_glob_pattern(self) -> str:
@@ -109,6 +115,7 @@ class LogTailer:
     def start(self) -> None:
         if not self.pattern:
             return
+        self._pending_bytes = b""
         self._snapshot_existing_files()
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._run_loop, name="LogTailer", daemon=True)
@@ -119,43 +126,89 @@ class LogTailer:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
 
+    def _emit_decoded_lines(self, data: bytes) -> None:
+        if not data:
+            return
+        text = decode_bytes(data)
+        for line in text.splitlines():
+            cleaned = line.rstrip("\r\n")
+            if cleaned:
+                self.on_line(cleaned)
+
+    def _consume_chunk(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        buf = self._pending_bytes + chunk
+        last_nl = buf.rfind(b"\n")
+        if last_nl == -1:
+            if len(buf) >= _MAX_PENDING_LINE_BYTES:
+                self._pending_bytes = b""
+                self._emit_decoded_lines(buf)
+            else:
+                self._pending_bytes = buf
+            return
+        complete = buf[: last_nl + 1]
+        self._pending_bytes = buf[last_nl + 1 :]
+        self._emit_decoded_lines(complete)
+
+    def _flush_pending(self) -> None:
+        if self._pending_bytes:
+            pending = self._pending_bytes
+            self._pending_bytes = b""
+            self._emit_decoded_lines(pending)
+
+    def _drain_file(self, path: Path, drain_all: bool = False) -> None:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return
+
+        if size < self._offset:
+            # 檔案被清空或重新覆寫
+            self._flush_pending()
+            self._offset = 0
+        if size == self._offset:
+            return
+
+        read_budget = (size - self._offset) if drain_all else _MAX_BYTES_PER_POLL
+        bytes_read = 0
+        try:
+            with open(path, "rb") as fp:
+                fp.seek(self._offset)
+                while bytes_read < read_budget:
+                    to_read = min(_READ_CHUNK_BYTES, read_budget - bytes_read)
+                    chunk = fp.read(to_read)
+                    if not chunk:
+                        break
+                    self._offset = fp.tell()
+                    bytes_read += len(chunk)
+                    self._consume_chunk(chunk)
+        except OSError:
+            return
+
     def _read_new_lines(self) -> None:
         latest = self._find_latest_file()
         if latest is None:
             return
 
         if self._current_file is None or latest.resolve() != self._current_file.resolve():
+            # 切換至新輪替日誌檔前，先補讀舊檔尾端與尚未換行的殘餘內容
+            if self._current_file is not None:
+                self._drain_file(self._current_file, drain_all=True)
+                self._flush_pending()
             resolved_key = str(latest.resolve())
             self._current_file = latest
             # 若是啟動後新建立的日誌檔，從頭讀取；若是既有檔案，從基準偏移繼續讀
             self._offset = self._initial_files.get(resolved_key, 0)
 
-        try:
-            size = self._current_file.stat().st_size
-            if size < self._offset:
-                # 檔案被清空或重新覆寫
-                self._offset = 0
-            if size == self._offset:
-                return
-            with open(self._current_file, "rb") as fp:
-                fp.seek(self._offset)
-                chunk = fp.read()
-                self._offset = fp.tell()
-        except OSError:
-            return
-
-        if not chunk:
-            return
-
-        text = decode_bytes(chunk)
-        for line in text.splitlines():
-            cleaned = line.rstrip("\r\n")
-            if cleaned:
-                self.on_line(cleaned)
+        self._drain_file(self._current_file, drain_all=False)
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             self._read_new_lines()
             self._stop_event.wait(self.poll_interval)
-        # 結束前再補讀一次尾端尚未刷出的日誌
+        # 結束前再補讀一次尾端尚未刷出的日誌，並輸出殘餘半行
         self._read_new_lines()
+        if self._current_file is not None:
+            self._drain_file(self._current_file, drain_all=True)
+        self._flush_pending()

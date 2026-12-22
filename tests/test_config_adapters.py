@@ -157,6 +157,31 @@ class TestConfigAdapters(unittest.TestCase):
             self.assertEqual(saved_bgi["GenshinStartConfig"]["InstallPath"], r"D:\Genshin\YuanShen.exe")
             self.assertTrue(saved_bgi["AutoPickConfig"]["Enabled"])
 
+    def test_yaml_special_characters_and_hash_in_windows_path_roundtrip(self) -> None:
+        from src.core.config_adapters import _read_yaml_kv, _update_yaml_kv_lossless
+
+        original = (
+            "game_path: 'D:\\My #1 Games\\StarRail.exe' # 原本的行尾註解\n"
+            "custom_note: plain\n"
+        )
+        kv0 = _read_yaml_kv(original)
+        self.assertEqual(kv0["game_path"], r"D:\My #1 Games\StarRail.exe")
+
+        updated = _update_yaml_kv_lossless(
+            original,
+            {
+                "game_path": r"E:\Folder #2\O'Brien: Game\StarRail.exe",
+                "custom_note": "line1\nline2",
+                "spaced_val": " leading ",
+            },
+        )
+        # 行尾註解必須保留，且新路徑中的 #2 不會被截斷或混入註解
+        self.assertIn("# 原本的行尾註解", updated)
+        kv1 = _read_yaml_kv(updated)
+        self.assertEqual(kv1["game_path"], r"E:\Folder #2\O'Brien: Game\StarRail.exe")
+        self.assertEqual(kv1["custom_note"], "line1\nline2")
+        self.assertEqual(kv1["spaced_val"], " leading ")
+
 
 if __name__ == "__main__":
     unittest.main()
