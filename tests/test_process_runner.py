@@ -212,10 +212,27 @@ class TestRunnerRobustness(unittest.TestCase):
             runner = self._make_runner(script, finished)
             runner.stop()  # PID 尚未取得時就要求停止
             t0 = time.time()
-            runner.start()
-            self.assertTrue(_wait_until(lambda: bool(finished), timeout=10.0))
-            self.assertLess(time.time() - t0, 10.0)
+            with patch("src.core.process_runner.subprocess.Popen") as mock_popen:
+                runner.start()
+                self.assertTrue(_wait_until(lambda: bool(finished), timeout=5.0))
+                mock_popen.assert_not_called()
+            self.assertLess(time.time() - t0, 5.0)
             self.assertTrue(finished[0][1])  # stopped flag
+
+    def test_watchdog_callback_is_ignored_after_process_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "quick.py"
+            script.write_text("print('done', flush=True)\n", encoding="utf-8")
+            finished: list = []
+            runner = self._make_runner(script, finished)
+            runner.start()
+            self.assertTrue(_wait_until(lambda: bool(finished), timeout=6.0))
+            self.assertEqual(finished[0], (0, False, False))
+            # 進程已結束後即使 watchdog 回呼延遲到達也不得改寫 _timed_out
+            with patch("src.core.process_runner.terminate_process_tree") as mock_kill:
+                runner._on_watchdog_timeout("1 秒")
+                mock_kill.assert_not_called()
+            self.assertFalse(runner._timed_out)
 
     def test_grandchild_holding_pipe_does_not_block_finish(self) -> None:
         # 孫進程仍在執行時會佔用工作目錄，Windows 無法立即刪除暫存目錄，故忽略清理錯誤。
@@ -223,7 +240,7 @@ class TestRunnerRobustness(unittest.TestCase):
             script = Path(tmp) / "spawner.py"
             script.write_text(
                 "import subprocess, sys\n"
-                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])\n"
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2.5)'])\n"
                 "print('parent-done', flush=True)\n",
                 encoding="utf-8",
             )
@@ -234,6 +251,10 @@ class TestRunnerRobustness(unittest.TestCase):
             self.assertTrue(_wait_until(lambda: bool(finished), timeout=4.5))
             self.assertLess(time.time() - t0, 4.5)
             self.assertEqual(finished[0][0], 0)
+            # 孫進程結束後，_pump_stdout 的 finally 必須確實關閉 proc.stdout（不殘留 ResourceWarning）
+            self.assertTrue(
+                _wait_until(lambda: runner._proc is not None and runner._proc.stdout is not None and runner._proc.stdout.closed, timeout=5.0)
+            )
 
     def test_stop_all_with_wait_returns_after_process_tree_is_gone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

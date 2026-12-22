@@ -456,6 +456,56 @@ class TestFeedbackLayout(unittest.TestCase):
                 app.scheduler.stop()
                 app.destroy()
 
+    def test_discord_mask_toggle_busy_check_btn_and_close_flushes_settings_and_releases_lock(self) -> None:
+        from unittest.mock import MagicMock
+
+        from src.core.tool_installer import ReleaseInfo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root_dir = Path(tmp)
+            fake_instance = MagicMock()
+            app = App(project_root=root_dir, single_instance=fake_instance)
+            try:
+                app.withdraw()
+                app.show_tab("settings", settings_section="notifications")
+                app.update_idletasks()
+                assert app.settings_view is not None
+
+                # M-1: Discord Webhook 輸入框預設遮罩且可切換顯示／隱藏
+                notif = app.settings_view.notification_section
+                self.assertEqual(notif.discord_entry.cget("show"), "*")
+                notif._toggle_dc_url_visibility()
+                self.assertEqual(notif.discord_entry.cget("show"), "")
+                notif._toggle_dc_url_visibility()
+                self.assertEqual(notif.discord_entry.cget("show"), "*")
+
+                # M-4: 工具列在 _busy=True 時收到版本檢查結果，不可重新啟用 check_btn
+                assert app.settings_view.tools_section is not None
+                row = app.settings_view.tools_section.tool_rows[0]
+                row._busy = True
+                row.check_btn.configure(state="disabled")
+                row._apply_release_info(
+                    ReleaseInfo(row.tool.repo, "v9.9.9", "v9.9.9", "2026-12-22", row.tool.homepage, False, ()),
+                    [],
+                )
+                self.assertEqual(row.check_btn.cget("state"), "disabled")
+                row._busy = False
+
+                # M-6: 修改設定觸發 600ms 防抖後立即關閉視窗，必須 flush 寫入 settings.json 且釋放單一實例鎖
+                app.settings_view.cooldown_var.set("33")
+                self.assertIsNotNone(app.settings_view._auto_save_after_id)
+                with patch("src.ui.app.shutdown_logging") as mock_shutdown_log:
+                    app._on_close()
+                    mock_shutdown_log.assert_called_once()
+                fake_instance.release.assert_called_once()
+                persisted = app.storage.load_settings()
+                self.assertEqual(persisted.cooldown_seconds, 33)
+            except Exception:
+                app.scheduler.stop()
+                if app.winfo_exists():
+                    app.destroy()
+                raise
+
 
 if __name__ == "__main__":
     unittest.main()

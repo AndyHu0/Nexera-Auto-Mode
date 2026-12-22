@@ -8,10 +8,55 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 _ERROR_ALREADY_EXISTS = 183
 _SW_RESTORE = 9
+
+_KERNEL32: Optional[Any] = None
+_USER32: Optional[Any] = None
+
+
+def _get_kernel32() -> Any:
+    global _KERNEL32
+    if _KERNEL32 is None:
+        import ctypes
+        from ctypes import wintypes
+
+        dll = ctypes.WinDLL("kernel32", use_last_error=True)
+        dll.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        dll.CreateMutexW.restype = wintypes.HANDLE
+        dll.CloseHandle.argtypes = [wintypes.HANDLE]
+        dll.CloseHandle.restype = wintypes.BOOL
+        _KERNEL32 = dll
+    return _KERNEL32
+
+
+def _get_user32() -> Any:
+    global _USER32
+    if _USER32 is None:
+        import ctypes
+        from ctypes import wintypes
+
+        dll = ctypes.WinDLL("user32", use_last_error=True)
+        dll.EnumWindows.argtypes = [ctypes.c_void_p, wintypes.LPARAM]
+        dll.EnumWindows.restype = wintypes.BOOL
+        dll.IsWindowVisible.argtypes = [wintypes.HWND]
+        dll.IsWindowVisible.restype = wintypes.BOOL
+        dll.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        dll.GetWindowTextLengthW.restype = ctypes.c_int
+        dll.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        dll.GetWindowTextW.restype = ctypes.c_int
+        dll.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        dll.GetWindowThreadProcessId.restype = wintypes.DWORD
+        dll.IsIconic.argtypes = [wintypes.HWND]
+        dll.IsIconic.restype = wintypes.BOOL
+        dll.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        dll.ShowWindow.restype = wintypes.BOOL
+        dll.SetForegroundWindow.argtypes = [wintypes.HWND]
+        dll.SetForegroundWindow.restype = wintypes.BOOL
+        _USER32 = dll
+    return _USER32
 
 
 def mutex_name_for(app_root: Path) -> str:
@@ -32,29 +77,29 @@ class SingleInstance:
             return True
         import ctypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateMutexW.restype = ctypes.c_void_p
-        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32 = _get_kernel32()
         handle = kernel32.CreateMutexW(None, False, self.name)
         if not handle:
             return True  # 建立失敗時寧可放行，不能讓鎖本身擋住使用者
         if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
             kernel32.CloseHandle(handle)
             return False
-        self._handle = handle
+        self._handle = int(handle)
         self._write_pid()
         return True
 
     def release(self) -> None:
         if self._handle is None or os.name != "nt":
             return
-        import ctypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32 = _get_kernel32()
         kernel32.CloseHandle(self._handle)
         self._handle = None
+        if self.pid_file is not None:
+            try:
+                if self._read_pid() == os.getpid():
+                    self.pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _write_pid(self) -> None:
         if self.pid_file is None:
@@ -80,7 +125,7 @@ class SingleInstance:
         import ctypes
         from ctypes import wintypes
 
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32 = _get_user32()
         owner_pid = self._read_pid()
         found: list[int] = []
 
@@ -102,7 +147,8 @@ class SingleInstance:
                 found.append(int(hwnd))
             return True
 
-        user32.EnumWindows(enum_proc_t(_on_window), 0)
+        callback = enum_proc_t(_on_window)
+        user32.EnumWindows(callback, 0)
         if not found:
             return False
         hwnd = found[0]

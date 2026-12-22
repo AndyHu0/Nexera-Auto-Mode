@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ import psutil
 
 from src.catalog import CatalogTool
 from src.core.config_adapters import _read_yaml_kv, _update_yaml_kv_lossless, _write_text_atomic
+from src.core.process_runner import terminate_process_tree
 from src.core.task_manager import TaskManager
 from src.models import TaskConfig, now_str, to_portable_path
 
@@ -42,6 +44,8 @@ _EXTRACT_SPACE_FACTOR = 3.0
 _ARCHIVE_SPACE_FACTOR = 1.2
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 DOWNLOADABLE_EXTS = (".zip", ".7z", ".exe")
+_LIST_CMD_TIMEOUT_SEC = 60.0
+_EXTRACT_CMD_TIMEOUT_SEC = 300.0
 
 
 @dataclass(frozen=True)
@@ -90,6 +94,26 @@ class CancelledError(RuntimeError):
     """使用者手動取消下載或安裝。"""
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """限制 3xx 重導向協定：預設僅允許 https://，避免 HTTPS→HTTP 降級或導向 file://、ftp://。"""
+
+    def __init__(self, allow_http: bool = False) -> None:
+        super().__init__()
+        self._allowed_schemes = {"https", "http"} if allow_http else {"https"}
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        scheme = urllib.parse.urlparse(resolved).scheme.lower()
+        if scheme not in self._allowed_schemes:
+            raise urllib.error.URLError(f"已拒絕不安全的重導向協定：{scheme or 'unknown'}://")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_url(req: urllib.request.Request, timeout: float, allow_http: bool = False):  # type: ignore[no-untyped-def]
+    opener = urllib.request.build_opener(_SafeRedirectHandler(allow_http=allow_http))
+    return opener.open(req, timeout=timeout)
+
+
 def _github_get_json(url: str, timeout: float = 15.0) -> object:
     req = urllib.request.Request(
         url,
@@ -98,7 +122,7 @@ def _github_get_json(url: str, timeout: float = 15.0) -> object:
             "User-Agent": "Nexora",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_url(req, timeout=timeout, allow_http=False) as resp:
         raw = resp.read().decode("utf-8")
         return json.loads(raw)
 
@@ -324,45 +348,167 @@ def _reject_links(dest_dir: Path) -> None:
 
 def _safe_extract_zip(archive_path: Path, dest_dir: Path) -> None:
     with zipfile.ZipFile(archive_path, "r") as zf:
-        _validate_member_names([m.filename for m in zf.infolist()], dest_dir)
+        infos = zf.infolist()
+        for info in infos:
+            mode = info.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                raise RuntimeError(f"壓縮檔包含連結檔，已拒絕安裝：{info.filename}")
+        _validate_member_names([m.filename for m in infos], dest_dir)
         zf.extractall(dest_dir)
 
 
-def _list_7z_names(seven_z: str, archive_path: Path, creationflags: int) -> list[str]:
-    """以 `7z l -slt` 列出壓縮檔內所有條目路徑（供解壓前驗證）。"""
-    res = subprocess.run(
-        [seven_z, "l", "-slt", "-sccUTF-8", str(archive_path)],
+def _run_cmd_cancellable(
+    cmd: list[str],
+    creationflags: int,
+    timeout: float,
+    cancel_event: Optional[threading.Event] = None,
+) -> tuple[int, bytes, bytes]:
+    """執行外部指令（關閉 stdin 防止互動卡死），支援超時與 cancel_event 中止進程樹。"""
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         creationflags=creationflags,
-        check=False,
     )
-    if res.returncode != 0:
-        err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"列出條目失敗({res.returncode}): {err_out[:180]}")
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+
+    def _drain(stream, bucket: list[bytes]) -> None:  # type: ignore[no-untyped-def]
+        try:
+            data = stream.read()
+            if data:
+                bucket.append(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                terminate_process_tree(proc.pid)
+                raise CancelledError("已取消解壓縮。")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                terminate_process_tree(proc.pid)
+                raise RuntimeError(f"指令執行逾時（超過 {int(timeout)} 秒）。")
+            try:
+                rc = proc.wait(timeout=min(0.15, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+    return rc, b"".join(out_chunks), b"".join(err_chunks)
+
+
+def _is_7z_link_entry(entry: dict[str, str]) -> bool:
+    """從 `7z l -slt` 單一條目欄位判斷是否為符號連結、硬連結或 Windows 重解析點。"""
+    if entry.get("Symbolic Link", "").strip() or entry.get("Hard Link", "").strip():
+        return True
+    if entry.get("Mode", "").strip().lower().startswith("l"):
+        return True
+    attrs = entry.get("Attributes", "").strip()
+    if attrs:
+        tokens = attrs.split()
+        win_flags = tokens[0].rstrip("_")
+        # Windows 屬性字元 L 表示 FILE_ATTRIBUTE_REPARSE_POINT（symlink / junction）
+        if "L" in win_flags:
+            return True
+        for tok in tokens[1:]:
+            if len(tok) >= 10 and tok[0] == "l":
+                return True
+    return False
+
+
+def _list_7z_names(
+    seven_z: str,
+    archive_path: Path,
+    creationflags: int,
+    cancel_event: Optional[threading.Event] = None,
+) -> list[str]:
+    """以 `7z l -slt -p` 列出並預檢所有條目：解壓前即拒絕符號連結／硬連結與異常加密檔。"""
+    rc, stdout, stderr = _run_cmd_cancellable(
+        [seven_z, "l", "-slt", "-sccUTF-8", "-p", str(archive_path)],
+        creationflags=creationflags,
+        timeout=_LIST_CMD_TIMEOUT_SEC,
+        cancel_event=cancel_event,
+    )
+    if rc != 0:
+        err_out = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"列出條目失敗({rc}): {err_out[:180]}")
+
     names: list[str] = []
     in_entries = False
-    for line in res.stdout.decode("utf-8", errors="replace").splitlines():
-        if line.startswith("----------"):
-            in_entries = True
+    current: dict[str, str] = {}
+
+    def _flush_entry(entry: dict[str, str]) -> None:
+        if not entry:
+            return
+        entry_path = entry.get("Path", "")
+        if _is_7z_link_entry(entry):
+            raise RuntimeError(f"壓縮檔包含連結檔，已拒絕安裝：{entry_path or '(unknown)'}")
+        if entry_path:
+            names.append(entry_path)
+
+    for line in stdout.decode("utf-8", errors="replace").splitlines():
+        if not in_entries:
+            if line.startswith("----------"):
+                in_entries = True
             continue
-        if in_entries and line.startswith("Path = "):
-            names.append(line[len("Path = "):])
+        if not line.strip():
+            _flush_entry(current)
+            current = {}
+            continue
+        if " = " in line:
+            k, v = line.split(" = ", 1)
+            current[k.strip()] = v
+    _flush_entry(current)
     return names
 
 
-def _list_tar_names(tar_exe: str, archive_path: Path, creationflags: int) -> list[str]:
-    res = subprocess.run(
-        [tar_exe, "-tf", str(archive_path)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+def _list_tar_names(
+    tar_exe: str,
+    archive_path: Path,
+    creationflags: int,
+    cancel_event: Optional[threading.Event] = None,
+) -> list[str]:
+    """以 `tar -tvf` 預檢連結檔條目，再以 `tar -tf` 取得精確路徑清單。"""
+    rc_v, out_v, err_v = _run_cmd_cancellable(
+        [tar_exe, "-tvf", str(archive_path)],
         creationflags=creationflags,
-        check=False,
+        timeout=_LIST_CMD_TIMEOUT_SEC,
+        cancel_event=cancel_event,
     )
-    if res.returncode != 0:
-        err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"列出條目失敗({res.returncode}): {err_out[:180]}")
-    return [ln for ln in res.stdout.decode("utf-8", errors="replace").splitlines() if ln]
+    if rc_v != 0:
+        err_out = (err_v or out_v or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"列出條目失敗({rc_v}): {err_out[:180]}")
+    for line in out_v.decode("utf-8", errors="replace").splitlines():
+        stripped = line.lstrip()
+        if stripped and stripped[0] in ("l", "h"):
+            raise RuntimeError(f"壓縮檔包含連結檔，已拒絕安裝：{stripped[:120]}")
+
+    rc, stdout, stderr = _run_cmd_cancellable(
+        [tar_exe, "-tf", str(archive_path)],
+        creationflags=creationflags,
+        timeout=_LIST_CMD_TIMEOUT_SEC,
+        cancel_event=cancel_event,
+    )
+    if rc != 0:
+        err_out = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"列出條目失敗({rc}): {err_out[:180]}")
+    return [ln for ln in stdout.decode("utf-8", errors="replace").splitlines() if ln]
 
 
 def find_bundled_7z_binary() -> Optional[str]:
@@ -396,7 +542,23 @@ def find_bundled_7z_binary() -> Optional[str]:
     return None
 
 
-def _extract_7z(archive_path: Path, dest_dir: Path) -> None:
+def _reset_dir(dest_dir: Path) -> None:
+    """回退至下一個解壓引擎前清空半截解壓內容，避免殘留衝突。"""
+    if dest_dir.exists():
+        _rmtree_force(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _is_security_rejection(exc: Exception) -> bool:
+    msg = str(exc)
+    return "不安全路徑" in msg or "無法解析" in msg or "連結檔" in msg
+
+
+def _extract_7z(
+    archive_path: Path,
+    dest_dir: Path,
+    cancel_event: Optional[threading.Event] = None,
+) -> None:
     """優先使用內建官方 7zr.exe（完整支援 BCJ2 與高速解壓），再依序回退至 py7zr 與系統 tar。"""
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     errors: list[str] = []
@@ -404,69 +566,112 @@ def _extract_7z(archive_path: Path, dest_dir: Path) -> None:
     seven_z = find_bundled_7z_binary()
     if seven_z:
         try:
-            _validate_member_names(_list_7z_names(seven_z, archive_path, creationflags), dest_dir)
+            _validate_member_names(
+                _list_7z_names(seven_z, archive_path, creationflags, cancel_event=cancel_event),
+                dest_dir,
+            )
+        except CancelledError:
+            raise
         except RuntimeError as exc:
-            if "不安全路徑" in str(exc) or "無法解析" in str(exc):
+            if _is_security_rejection(exc):
                 raise
             errors.append(f"7z: {exc}")
         else:
-            res = subprocess.run(
-                [seven_z, "x", str(archive_path), f"-o{dest_dir}", "-y", "-bso0", "-bsp0"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                creationflags=creationflags,
-                check=False,
-            )
-            if res.returncode == 0:
-                return
-            err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
-            errors.append(f"7z({res.returncode}): {err_out[:180]}")
+            try:
+                rc, stdout, stderr = _run_cmd_cancellable(
+                    [seven_z, "x", str(archive_path), f"-o{dest_dir}", "-y", "-p", "-bso0", "-bsp0"],
+                    creationflags=creationflags,
+                    timeout=_EXTRACT_CMD_TIMEOUT_SEC,
+                    cancel_event=cancel_event,
+                )
+            except CancelledError:
+                raise
+            except RuntimeError as exc:
+                errors.append(f"7z: {exc}")
+                _reset_dir(dest_dir)
+            else:
+                if rc == 0:
+                    return
+                err_out = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
+                errors.append(f"7z({rc}): {err_out[:180]}")
+                _reset_dir(dest_dir)
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("已取消解壓縮。")
 
     # 回退 1：純 Python py7zr
     try:
         import py7zr
 
         with py7zr.SevenZipFile(archive_path, mode="r") as zf:
+            for info in zf.list():
+                if getattr(info, "is_symlink", False) or getattr(info, "is_junction", False):
+                    raise RuntimeError(f"壓縮檔包含連結檔，已拒絕安裝：{info.filename}")
             _validate_member_names(list(zf.getnames()), dest_dir)
             zf.extractall(path=dest_dir)
         return
-    except RuntimeError:
+    except CancelledError:
         raise
+    except RuntimeError as exc:
+        if _is_security_rejection(exc):
+            raise
+        errors.append(f"py7zr: {exc}")
+        _reset_dir(dest_dir)
     except Exception as exc:
         errors.append(f"py7zr: {exc}")
+        _reset_dir(dest_dir)
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("已取消解壓縮。")
 
     # 回退 2：Windows 10/11 內建 tar.exe
     tar_exe = shutil.which("tar")
     if tar_exe:
         try:
-            _validate_member_names(_list_tar_names(tar_exe, archive_path, creationflags), dest_dir)
+            _validate_member_names(
+                _list_tar_names(tar_exe, archive_path, creationflags, cancel_event=cancel_event),
+                dest_dir,
+            )
+        except CancelledError:
+            raise
         except RuntimeError as exc:
-            if "不安全路徑" in str(exc) or "無法解析" in str(exc):
+            if _is_security_rejection(exc):
                 raise
             errors.append(f"tar: {exc}")
         else:
-            res = subprocess.run(
-                [tar_exe, "-xf", str(archive_path), "-C", str(dest_dir)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                creationflags=creationflags,
-                check=False,
-            )
-            if res.returncode == 0:
-                return
-            err_out = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
-            errors.append(f"tar({res.returncode}): {err_out[:180]}")
+            try:
+                rc, stdout, stderr = _run_cmd_cancellable(
+                    [tar_exe, "-xf", str(archive_path), "-C", str(dest_dir)],
+                    creationflags=creationflags,
+                    timeout=_EXTRACT_CMD_TIMEOUT_SEC,
+                    cancel_event=cancel_event,
+                )
+            except CancelledError:
+                raise
+            except RuntimeError as exc:
+                errors.append(f"tar: {exc}")
+                _reset_dir(dest_dir)
+            else:
+                if rc == 0:
+                    return
+                err_out = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
+                errors.append(f"tar({rc}): {err_out[:180]}")
+                _reset_dir(dest_dir)
 
     raise RuntimeError(f"無法解壓 .7z 壓縮檔（{'；'.join(errors)}）。")
 
 
-def extract_archive(archive_path: Path, dest_dir: Path) -> None:
+def extract_archive(
+    archive_path: Path,
+    dest_dir: Path,
+    cancel_event: Optional[threading.Event] = None,
+) -> None:
     dest_dir.mkdir(parents=True, exist_ok=True)
     suffix = archive_path.suffix.lower()
     if suffix == ".zip":
         _safe_extract_zip(archive_path, dest_dir)
     elif suffix == ".7z":
-        _extract_7z(archive_path, dest_dir)
+        _extract_7z(archive_path, dest_dir, cancel_event=cancel_event)
     elif suffix == ".exe":
         shutil.copy2(archive_path, dest_dir / archive_path.name)
         return
@@ -532,6 +737,21 @@ class ToolInstaller:
         self.tools_dir = self.project_root / "tools"
         self.tools_dir.mkdir(parents=True, exist_ok=True)
         self.task_manager = task_manager
+        self._locks_guard = threading.Lock()
+        self._tool_locks: dict[str, threading.Lock] = {}
+
+    def _get_tool_lock(self, tool_id: str) -> threading.Lock:
+        with self._locks_guard:
+            lock = self._tool_locks.get(tool_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._tool_locks[tool_id] = lock
+            return lock
+
+    def has_active_installs(self) -> bool:
+        with self._locks_guard:
+            locks = list(self._tool_locks.values())
+        return any(lock.locked() for lock in locks)
 
     def tool_dir(self, tool_id: str) -> Path:
         return self.tools_dir / tool_id
@@ -600,25 +820,27 @@ class ToolInstaller:
                 notes.append(f"清理 {name} 失敗：{exc}")
         return notes
 
-    def is_tool_running(self, install_dir: Path) -> bool:
-        """是否有執行檔位於 install_dir 之下的行程仍在執行（含不是由 Nexora 啟動的）。"""
+    def is_tool_running(self, install_dir: Path, tool_id: Optional[str] = None) -> bool:
+        """是否有執行檔位於 install_dir 之下的行程（或由 TaskManager 執行中的對應任務）仍在執行。"""
         try:
             root = install_dir.resolve()
         except OSError:
             return False
+        if self.task_manager.is_dir_or_catalog_running(root, catalog_id=tool_id):
+            return True
         if not root.exists():
             return False
         for proc in psutil.process_iter(["exe"]):
             try:
                 exe = proc.info.get("exe")
-                if exe and Path(exe).is_relative_to(root):
+                if exe and Path(exe).resolve().is_relative_to(root):
                     return True
             except (psutil.Error, OSError, ValueError):
                 continue
         return False
 
-    def _ensure_not_running(self, tool_name: str, install_dir: Path) -> None:
-        if self.is_tool_running(install_dir):
+    def _ensure_not_running(self, tool_name: str, install_dir: Path, tool_id: Optional[str] = None) -> None:
+        if self.is_tool_running(install_dir, tool_id=tool_id):
             raise RuntimeError(f"「{tool_name}」目前仍在執行，請先停止或關閉它再升級（避免檔案被占用而損毀）。")
 
     def _copy_preserved(self, src_root: Path, dst_root: Path, preserve_paths: tuple[str, ...]) -> None:
@@ -692,7 +914,8 @@ class ToolInstaller:
         cancel_event: threading.Event,
     ) -> None:
         req = urllib.request.Request(url, headers={"User-Agent": "Nexora"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        allow_http = url.strip().lower().startswith("http://")
+        with _open_url(req, timeout=30, allow_http=allow_http) as resp:
             total = int(resp.headers.get("Content-Length") or 0)
             downloaded = 0
             start_t = time.monotonic()
@@ -720,6 +943,11 @@ class ToolInstaller:
                         )
                     else:
                         on_progress(f"下載中 {dl_mb:.1f} MB · {speed_mb:.1f} MB/s", 0.4)
+
+            if total > 0 and downloaded != total:
+                raise RuntimeError(
+                    f"下載檔案不完整（預期 {total} 位元組，實際僅收到 {downloaded} 位元組），已中止安裝。"
+                )
 
     def _detect_embedded_pyappify(self, install_dir: Path) -> Optional[tuple[Path, Path, Path]]:
         """偵測 ok-ww 等 pyappify 內嵌 Python 結構 (python.exe + working/main.py)，避免 .cmd 秒退。"""
@@ -827,21 +1055,32 @@ class ToolInstaller:
         except ValueError as exc:
             raise RuntimeError(str(exc)) from exc
 
-        self._ensure_not_running(tool.name, install_dir)
-        _ensure_free_space(self.tools_dir, int(asset.size_bytes * _EXTRACT_SPACE_FACTOR), "tools/ ")
-        _ensure_free_space(Path(tempfile.gettempdir()), int(asset.size_bytes * _ARCHIVE_SPACE_FACTOR), "暫存資料夾")
+        is_http_proxy = github_proxy.strip().lower().startswith("http://")
+        if is_http_proxy and not asset.sha256:
+            raise RuntimeError(
+                "加速代理使用未加密的 http://，但此 Release 未提供 SHA-256 摘要，為確保安全已拒絕下載。"
+                "請改用 https:// 代理或清空代理直連 GitHub。"
+            )
+
+        tool_lock = self._get_tool_lock(tool.id)
+        if not tool_lock.acquire(blocking=False):
+            raise RuntimeError(f"「{tool.name}」目前正在安裝或更新中，請稍候完成後再試。")
 
         staging_dir = self._staging_path(tool.id)
-        if staging_dir.exists():
-            _rmtree_force(staging_dir)
-
         try:
+            self._ensure_not_running(tool.name, install_dir, tool_id=tool.id)
+            _ensure_free_space(self.tools_dir, int(asset.size_bytes * _EXTRACT_SPACE_FACTOR), "tools/ ")
+            _ensure_free_space(Path(tempfile.gettempdir()), int(asset.size_bytes * _ARCHIVE_SPACE_FACTOR), "暫存資料夾")
+
+            if staging_dir.exists():
+                _rmtree_force(staging_dir)
+
             with tempfile.TemporaryDirectory(prefix=f"gsh_{tool.id}_") as tmp_str:
-                archive_file = Path(tmp_str) / asset.name
+                archive_file = Path(tmp_str) / Path(asset.name).name
 
                 on_progress(f"連線至 GitHub 準備下載 {asset.name}...", 0.02)
-                if github_proxy.strip().lower().startswith("http://"):
-                    on_progress("加速代理使用未加密的 http，將以 SHA-256 檢查檔案完整性。", 0.02)
+                if is_http_proxy:
+                    on_progress("加速代理使用未加密的 http，下載完成後將以 SHA-256 驗證檔案完整性。", 0.02)
                 self._download_file(download_url, archive_file, on_progress, cancel_event)
 
                 if cancel_event.is_set():
@@ -860,7 +1099,7 @@ class ToolInstaller:
                     on_progress("此 Release 未提供 SHA-256 摘要，略過完整性檢查。", 0.86)
 
                 on_progress("正在解壓縮檔案（請稍候）...", 0.88)
-                extract_archive(archive_file, staging_dir)
+                extract_archive(archive_file, staging_dir, cancel_event=cancel_event)
                 flatten_single_root_dir(staging_dir)
 
             exe_in_staging = find_executable(staging_dir, tool.exe_candidates)
@@ -884,7 +1123,7 @@ class ToolInstaller:
             if cancel_event.is_set():
                 raise CancelledError("已取消安裝。")
             # 下載期間使用者可能又啟動了工具，切換前再檢查一次
-            self._ensure_not_running(tool.name, install_dir)
+            self._ensure_not_running(tool.name, install_dir, tool_id=tool.id)
 
             backup_dir = self._swap_into_place(tool.id, install_dir, staging_dir)
             try:
@@ -897,8 +1136,12 @@ class ToolInstaller:
             logger.warning("安裝／升級 %s（%s）未完成，既有版本已保留：%s", tool.id, release.tag_name, exc)
             raise
         finally:
-            if staging_dir.exists():
-                shutil.rmtree(staging_dir, ignore_errors=True)
+            try:
+                if staging_dir.exists():
+                    _rmtree_force(staging_dir)
+            except OSError:
+                pass
+            tool_lock.release()
 
         logger.info("已安裝 %s %s（資產 %s）", tool.id, release.tag_name, asset.name)
         on_progress(f"已安裝 {release.tag_name} 並建立任務卡片！", 1.0)
@@ -927,77 +1170,87 @@ class ToolInstaller:
         backup_dir: Optional[Path] = None
         staging_dir = self._staging_path(tool_id)
 
-        if in_place:
-            # 已經在目標目錄內，不需複製
-            if on_progress:
-                on_progress("工具已位於 tools/ 目錄內，正在建立卡片...", 0.8)
-            exe_path = find_executable(install_dir, candidates)
-            if exe_path is None:
-                raise RuntimeError(f"已收納至 {install_dir}，但資料夾內找不到 .exe 檔案。")
-        else:
-            if self.tools_dir.resolve().is_relative_to(src):
-                raise RuntimeError("來源資料夾不可包含本程式的 tools 目錄，請改選工具本身的資料夾。")
-            self._ensure_not_running(tool.name if tool is not None else src.name, install_dir)
-            _ensure_free_space(self.tools_dir, int(_dir_size_bytes(src) * 1.1), "tools/ ")
-            if staging_dir.exists():
-                _rmtree_force(staging_dir)
-            try:
-                if on_progress:
-                    on_progress(f"正在收納複製 {src.name} 至 tools/{tool_id}...", 0.2)
-                shutil.copytree(src, staging_dir)
-                exe_in_staging = find_executable(staging_dir, candidates)
-                if exe_in_staging is None:
-                    raise RuntimeError(f"資料夾內找不到 .exe 檔案，未做任何變更：{src}")
-                exe_path = install_dir / exe_in_staging.relative_to(staging_dir)
-                self._write_installed_meta(
-                    staging_dir,
-                    InstalledMeta(
-                        tool_id=tool_id,
-                        version="本機收納",
-                        installed_at=now_str(),
-                        asset_name=src.name,
-                        executable_rel=to_portable_path(str(exe_path), self.project_root),
-                        source="local",
-                    ),
-                )
-                self._ensure_not_running(tool.name if tool is not None else src.name, install_dir)
-                backup_dir = self._swap_into_place(tool_id, install_dir, staging_dir)
-            finally:
-                if staging_dir.exists():
-                    shutil.rmtree(staging_dir, ignore_errors=True)
+        tool_lock = self._get_tool_lock(tool_id)
+        if not tool_lock.acquire(blocking=False):
+            raise RuntimeError(f"「{tool.name if tool is not None else src.name}」目前正在安裝或收納中，請稍候完成後再試。")
 
-        exe_rel = to_portable_path(str(exe_path), self.project_root)
-        meta = InstalledMeta(
-            tool_id=tool_id,
-            version="本機收納",
-            installed_at=now_str(),
-            asset_name=src.name,
-            executable_rel=exe_rel,
-            source="local",
-        )
         try:
             if in_place:
-                self._write_installed_meta(install_dir, meta)
-
-            if tool is not None:
-                task = self._register_catalog_task(tool, exe_path, install_dir)
+                # 已經在目標目錄內，不需複製
+                if on_progress:
+                    on_progress("工具已位於 tools/ 目錄內，正在建立卡片...", 0.8)
+                exe_path = find_executable(install_dir, candidates)
+                if exe_path is None:
+                    raise RuntimeError(f"已收納至 {install_dir}，但資料夾內找不到 .exe 檔案。")
             else:
-                task = self.task_manager.upsert_catalog_task(
-                    TaskConfig(
-                        name=custom_name.strip() or src.name,
-                        game=custom_game.strip() or "其他遊戲",
-                        tool_type="exe",
-                        executable_path=exe_rel,
-                        working_dir=to_portable_path(str(exe_path.parent), self.project_root),
-                        catalog_id=tool_id,
-                        notes=f"由本機目錄 {src.name} 收納至 tools/{tool_id}（可攜式相對路徑）。",
+                if self.tools_dir.resolve().is_relative_to(src):
+                    raise RuntimeError("來源資料夾不可包含本程式的 tools 目錄，請改選工具本身的資料夾。")
+                self._ensure_not_running(tool.name if tool is not None else src.name, install_dir, tool_id=tool_id)
+                _ensure_free_space(self.tools_dir, int(_dir_size_bytes(src) * 1.1), "tools/ ")
+                if staging_dir.exists():
+                    _rmtree_force(staging_dir)
+                try:
+                    if on_progress:
+                        on_progress(f"正在收納複製 {src.name} 至 tools/{tool_id}...", 0.2)
+                    shutil.copytree(src, staging_dir)
+                    exe_in_staging = find_executable(staging_dir, candidates)
+                    if exe_in_staging is None:
+                        raise RuntimeError(f"資料夾內找不到 .exe 檔案，未做任何變更：{src}")
+                    exe_path = install_dir / exe_in_staging.relative_to(staging_dir)
+                    self._write_installed_meta(
+                        staging_dir,
+                        InstalledMeta(
+                            tool_id=tool_id,
+                            version="本機收納",
+                            installed_at=now_str(),
+                            asset_name=src.name,
+                            executable_rel=to_portable_path(str(exe_path), self.project_root),
+                            source="local",
+                        ),
                     )
-                )
-        except BaseException:
-            if not in_place:
-                self._rollback_swap(install_dir, backup_dir)
-            raise
-        self._discard_backup(backup_dir)
+                    self._ensure_not_running(tool.name if tool is not None else src.name, install_dir, tool_id=tool_id)
+                    backup_dir = self._swap_into_place(tool_id, install_dir, staging_dir)
+                finally:
+                    if staging_dir.exists():
+                        try:
+                            _rmtree_force(staging_dir)
+                        except OSError:
+                            pass
+
+            exe_rel = to_portable_path(str(exe_path), self.project_root)
+            meta = InstalledMeta(
+                tool_id=tool_id,
+                version="本機收納",
+                installed_at=now_str(),
+                asset_name=src.name,
+                executable_rel=exe_rel,
+                source="local",
+            )
+            try:
+                if in_place:
+                    self._write_installed_meta(install_dir, meta)
+
+                if tool is not None:
+                    task = self._register_catalog_task(tool, exe_path, install_dir)
+                else:
+                    task = self.task_manager.upsert_catalog_task(
+                        TaskConfig(
+                            name=custom_name.strip() or src.name,
+                            game=custom_game.strip() or "其他遊戲",
+                            tool_type="exe",
+                            executable_path=exe_rel,
+                            working_dir=to_portable_path(str(exe_path.parent), self.project_root),
+                            catalog_id=tool_id,
+                            notes=f"由本機目錄 {src.name} 收納至 tools/{tool_id}（可攜式相對路徑）。",
+                        )
+                    )
+            except BaseException:
+                if not in_place:
+                    self._rollback_swap(install_dir, backup_dir)
+                raise
+            self._discard_backup(backup_dir)
+        finally:
+            tool_lock.release()
 
         if on_progress:
             on_progress("本機收納完成並已建立可攜式卡片！", 1.0)

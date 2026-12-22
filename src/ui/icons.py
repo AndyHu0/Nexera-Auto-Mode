@@ -304,13 +304,71 @@ class _BITMAPINFOHEADER(ctypes.Structure):
     ]
 
 
+_WIN32_ICON_DLLS: Optional[tuple[object, object, object]] = None
+
+
+def _get_win32_icon_dlls() -> tuple[object, object, object]:
+    """回傳具備完整 64 位元 argtypes/restype 宣告的模組專屬 user32 / gdi32 / shell32。"""
+    global _WIN32_ICON_DLLS
+    if _WIN32_ICON_DLLS is None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+        user32.GetIconInfo.argtypes = [wintypes.HICON, ctypes.POINTER(_ICONINFO)]
+        user32.GetIconInfo.restype = wintypes.BOOL
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.GetDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.ReleaseDC.restype = ctypes.c_int
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.DestroyIcon.restype = wintypes.BOOL
+        user32.PrivateExtractIconsW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(wintypes.HICON),
+            ctypes.POINTER(wintypes.UINT),
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        user32.PrivateExtractIconsW.restype = wintypes.UINT
+
+        gdi32.GetObjectW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p]
+        gdi32.GetObjectW.restype = ctypes.c_int
+        gdi32.GetDIBits.argtypes = [
+            wintypes.HDC,
+            wintypes.HBITMAP,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        gdi32.GetDIBits.restype = ctypes.c_int
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteObject.restype = wintypes.BOOL
+
+        shell32.ExtractIconExW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+            ctypes.POINTER(wintypes.HICON),
+            ctypes.POINTER(wintypes.HICON),
+            wintypes.UINT,
+        ]
+        shell32.ExtractIconExW.restype = wintypes.UINT
+
+        _WIN32_ICON_DLLS = (user32, gdi32, shell32)
+    return _WIN32_ICON_DLLS
+
+
 def _extract_hicon_to_pil(hicon: int) -> Optional[Image.Image]:
     """將 Windows HICON 轉為含完整透明通道之 Pillow RGBA 影像。"""
-    user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
+    user32, gdi32, _shell32 = _get_win32_icon_dlls()
 
     info = _ICONINFO()
-    if not user32.GetIconInfo(wintypes.HANDLE(hicon), ctypes.byref(info)):
+    if not user32.GetIconInfo(hicon, ctypes.byref(info)):  # type: ignore[attr-defined]
         return None
 
     hdc = None
@@ -318,7 +376,7 @@ def _extract_hicon_to_pil(hicon: int) -> Optional[Image.Image]:
         if not info.hbmColor:
             return None
         bm = _BITMAP()
-        if gdi32.GetObjectW(wintypes.HANDLE(info.hbmColor), ctypes.sizeof(_BITMAP), ctypes.byref(bm)) == 0:
+        if gdi32.GetObjectW(info.hbmColor, ctypes.sizeof(_BITMAP), ctypes.byref(bm)) == 0:  # type: ignore[attr-defined]
             return None
         w = int(bm.bmWidth)
         h = abs(int(bm.bmHeight))
@@ -334,10 +392,12 @@ def _extract_hicon_to_pil(hicon: int) -> Optional[Image.Image]:
         bmi.biCompression = 0  # BI_RGB
 
         buf = ctypes.create_string_buffer(w * h * 4)
-        hdc = user32.GetDC(None)
-        rows = gdi32.GetDIBits(
-            wintypes.HANDLE(hdc),
-            wintypes.HANDLE(info.hbmColor),
+        hdc = user32.GetDC(None)  # type: ignore[attr-defined]
+        if not hdc:
+            return None
+        rows = gdi32.GetDIBits(  # type: ignore[attr-defined]
+            hdc,
+            info.hbmColor,
             0,
             h,
             buf,
@@ -352,9 +412,9 @@ def _extract_hicon_to_pil(hicon: int) -> Optional[Image.Image]:
         has_alpha = any(raw_bytes[3::4])
         if not has_alpha and info.hbmMask:
             mask_buf = ctypes.create_string_buffer(w * h * 4)
-            m_rows = gdi32.GetDIBits(
-                wintypes.HANDLE(hdc),
-                wintypes.HANDLE(info.hbmMask),
+            m_rows = gdi32.GetDIBits(  # type: ignore[attr-defined]
+                hdc,
+                info.hbmMask,
                 0,
                 h,
                 mask_buf,
@@ -372,11 +432,11 @@ def _extract_hicon_to_pil(hicon: int) -> Optional[Image.Image]:
         return Image.frombuffer("RGBA", (w, h), bytes(raw_bytes), "raw", "BGRA", 0, 1).copy()
     finally:
         if hdc:
-            user32.ReleaseDC(None, wintypes.HANDLE(hdc))
+            user32.ReleaseDC(None, hdc)  # type: ignore[attr-defined]
         if info.hbmColor:
-            gdi32.DeleteObject(wintypes.HANDLE(info.hbmColor))
+            gdi32.DeleteObject(info.hbmColor)  # type: ignore[attr-defined]
         if info.hbmMask:
-            gdi32.DeleteObject(wintypes.HANDLE(info.hbmMask))
+            gdi32.DeleteObject(info.hbmMask)  # type: ignore[attr-defined]
 
 
 def extract_exe_icon_image(
@@ -410,13 +470,12 @@ def extract_exe_icon_image(
         except Exception:
             img = None
     elif os.name == "nt":
-        user32 = ctypes.windll.user32
-        shell32 = ctypes.windll.shell32
+        user32, _gdi32, shell32 = _get_win32_icon_dlls()
         hicon = wintypes.HICON()
         extracted = 0
         try:
             extracted = int(
-                user32.PrivateExtractIconsW(
+                user32.PrivateExtractIconsW(  # type: ignore[attr-defined]
                     str(p),
                     0,
                     int(render_px),
@@ -433,7 +492,7 @@ def extract_exe_icon_image(
         if (extracted <= 0 or not hicon.value):
             try:
                 large = wintypes.HICON()
-                cnt = int(shell32.ExtractIconExW(str(p), 0, ctypes.byref(large), None, 1))
+                cnt = int(shell32.ExtractIconExW(str(p), 0, ctypes.byref(large), None, 1))  # type: ignore[attr-defined]
                 if cnt > 0 and large.value:
                     hicon = large
             except Exception:
@@ -444,7 +503,7 @@ def extract_exe_icon_image(
                 img = _extract_hicon_to_pil(int(hicon.value))
             finally:
                 try:
-                    user32.DestroyIcon(hicon)
+                    user32.DestroyIcon(hicon)  # type: ignore[attr-defined]
                 except Exception:
                     pass
 

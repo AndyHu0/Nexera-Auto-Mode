@@ -62,7 +62,8 @@ class TaskManager:
         self._queued_skip_post_kill: set[str] = set()
         self._run_started_at: dict[str, float] = {}
         self._cooldown_until: float = 0.0
-        self._cooldown_cancel = threading.Event()
+        self._cooldown_gen: int = 0
+        self._active_cooldown_cancel: Optional[threading.Event] = None
         self.event_queue: queue.Queue[UIEvent] = queue.Queue()
 
         for task in self.storage.load_tasks():
@@ -238,6 +239,8 @@ class TaskManager:
             if task_id in self._runners:
                 return False
             self._remove_from_queue_locked(task_id)
+            if not self._pending_queue and not self._runners:
+                self._cancel_cooldown_locked()
             self._tasks.pop(task_id, None)
             if task_id in self._task_order:
                 self._task_order.remove(task_id)
@@ -277,6 +280,34 @@ class TaskManager:
     def get_running_count(self) -> int:
         with self._lock:
             return len(self._runners)
+
+    def is_dir_or_catalog_running(self, install_dir: Path, catalog_id: Optional[str] = None) -> bool:
+        """檢查是否有執行中的任務屬於指定的 catalog_id 或位於 install_dir 之下（含 .py/.bat）。"""
+        try:
+            root = install_dir.resolve()
+        except OSError:
+            root = install_dir
+        with self._lock:
+            running_ids = list(self._runners.keys())
+            tasks = [self._tasks.get(tid) for tid in running_ids]
+        for task in tasks:
+            if task is None:
+                continue
+            if catalog_id and task.catalog_id == catalog_id:
+                return True
+            for raw in (
+                task.resolved_executable_path(base_dir=self.project_root),
+                task.resolved_working_dir(base_dir=self.project_root),
+            ):
+                if not raw:
+                    continue
+                try:
+                    p = Path(raw).resolve()
+                    if p == root or p.is_relative_to(root):
+                        return True
+                except (OSError, ValueError):
+                    continue
+        return False
 
     def get_queue_snapshot(self) -> list[str]:
         with self._lock:
@@ -400,6 +431,8 @@ class TaskManager:
         with self._lock:
             if task_id in self._pending_queue:
                 self._remove_from_queue_locked(task_id)
+                if not self._pending_queue and not self._runners:
+                    self._cancel_cooldown_locked()
                 self._set_status_locked(task_id, TaskStatus.STOPPED)
                 self._append_log_locked(
                     task_id,
@@ -424,9 +457,8 @@ class TaskManager:
         wait_timeout > 0 時會阻塞等待進程樹確實結束（含收尾清理），供關閉程式前使用；
         回傳是否在期限內全部結束（不等待時恆為 True）。
         """
-        self._cooldown_cancel.set()
         with self._lock:
-            self._cooldown_until = 0.0
+            self._cancel_cooldown_locked()
             queued_ids = list(self._pending_queue)
             self._pending_queue.clear()
             self._queued_mode_overrides.clear()
@@ -465,6 +497,14 @@ class TaskManager:
     # ------------------------------------------------------------------
     # 內部狀態機與回呼
     # ------------------------------------------------------------------
+    def _cancel_cooldown_locked(self) -> None:
+        """取消目前進行中的跨遊戲冷卻並遞增世代號，防止舊冷卻執行緒污染後續狀態。"""
+        self._cooldown_gen += 1
+        self._cooldown_until = 0.0
+        if self._active_cooldown_cancel is not None:
+            self._active_cooldown_cancel.set()
+            self._active_cooldown_cancel = None
+
     def _must_queue_locked(self) -> bool:
         """已有任務執行中、佇列非空或仍在跨遊戲冷卻中時，新任務一律排入佇列尾端（先進先出）。"""
         return bool(self._runners or self._pending_queue or self._cooldown_until > time.monotonic())
@@ -512,8 +552,7 @@ class TaskManager:
         mode_override: Optional[LaunchMode] = None,
         skip_post_kill: bool = False,
     ) -> None:
-        self._cooldown_cancel.clear()
-        self._cooldown_until = 0.0
+        self._cancel_cooldown_locked()
         self._run_started_at[task.id] = time.monotonic()
         task.last_run_at = now_str()
         self._persist_tasks_locked()
@@ -576,6 +615,8 @@ class TaskManager:
         notify_task: Optional[TaskConfig] = None
         should_cooldown = False
         cooldown_sec = 0
+        cooldown_gen = 0
+        cooldown_cancel: Optional[threading.Event] = None
         next_preview_id: Optional[str] = None
 
         with self._lock:
@@ -608,7 +649,11 @@ class TaskManager:
             if not self._runners and self._pending_queue:
                 cooldown_sec = max(0, int(self.settings.cooldown_seconds))
                 if cooldown_sec > 0 and not stopped_by_user:
+                    self._cancel_cooldown_locked()
                     should_cooldown = True
+                    cooldown_gen = self._cooldown_gen
+                    cooldown_cancel = threading.Event()
+                    self._active_cooldown_cancel = cooldown_cancel
                     self._cooldown_until = time.monotonic() + cooldown_sec
                     next_preview_id = self._pending_queue[0]
                     self._append_log_locked(
@@ -623,16 +668,23 @@ class TaskManager:
         if notify_task is not None:
             self.notifier.notify_task_result_async(notify_task, final_status, exit_code, elapsed_seconds)
 
-        if should_cooldown:
-            self._cooldown_cancel.clear()
-
-            def _after_cooldown() -> None:
-                if self._cooldown_cancel.wait(cooldown_sec):
+        if should_cooldown and cooldown_cancel is not None:
+            def _after_cooldown(
+                gen: int = cooldown_gen,
+                ev: threading.Event = cooldown_cancel,
+                wait_sec: int = cooldown_sec,
+            ) -> None:
+                if ev.wait(wait_sec):
                     with self._lock:
-                        self._cooldown_until = 0.0
+                        if self._cooldown_gen == gen:
+                            self._cooldown_until = 0.0
+                            self._active_cooldown_cancel = None
                     return
                 with self._lock:
+                    if self._cooldown_gen != gen:
+                        return
                     self._cooldown_until = 0.0
+                    self._active_cooldown_cancel = None
                     self._dispatch_next_from_queue_locked()
 
             threading.Thread(target=_after_cooldown, name="QueueCooldown", daemon=True).start()

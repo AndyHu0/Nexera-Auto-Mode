@@ -39,9 +39,11 @@ class SchedulerView(ctk.CTkFrame):
         self._empty_add_btn: ctk.CTkButton | None = None
         self._last_scroll_wrap_w: int = 0
         self._last_summary_minute: str = ""
+        self._clock_after_id: Optional[str] = None
         self._build_ui()
         self.refresh()
         self._tick_clock()
+        self.bind("<Destroy>", self._on_destroy, add=True)
 
     def _build_ui(self) -> None:
         header = theme.FlatFrame(self, fg_color=theme.BG_MAIN)
@@ -158,6 +160,7 @@ class SchedulerView(ctk.CTkFrame):
         )
 
     def _tick_clock(self) -> None:
+        self._clock_after_id = None
         if not self.winfo_exists():
             return
         if self.winfo_ismapped():
@@ -167,7 +170,18 @@ class SchedulerView(ctk.CTkFrame):
             if minute_key != self._last_summary_minute:
                 self._last_summary_minute = minute_key
                 self._update_summary_bar(now)
-        self.after(1000, self._tick_clock)
+        self._clock_after_id = self.after(1000, self._tick_clock)
+
+    def cancel_timers(self) -> None:
+        if self._clock_after_id is not None:
+            try:
+                self.after_cancel(self._clock_after_id)
+            except Exception:
+                pass
+            self._clock_after_id = None
+
+    def _on_destroy(self, _event: object = None) -> None:
+        self.cancel_timers()
 
     def apply_theme_colors(self) -> None:
         """免重建即時更新排程頁 Flexoki 強調色系。"""

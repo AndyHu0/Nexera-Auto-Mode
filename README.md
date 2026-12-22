@@ -34,10 +34,10 @@
 
 ## 搬移至另一台電腦（免安裝 Python）
 
-已使用 PyInstaller 打包為單一獨立執行檔：[`dist\Nexora_V1.2.1.exe`](dist/Nexora_V1.2.1.exe)（含內建 `7zr.exe` 解壓引擎與 7 款遊戲官方應用程式圖示）。
+已使用 PyInstaller 打包為單一獨立執行檔：[`dist\Nexora_V1.2.2.exe`](dist/Nexora_V1.2.2.exe)（含內建 `7zr.exe` 解壓引擎與 7 款遊戲官方應用程式圖示）。
 
-1. 若想**整包帶走已預裝好的開源工具**，直接複製整個 `dist\` 資料夾（含 `Nexora_V1.2.1.exe`、`config/`、`tools/`）到另一台 Windows 電腦即可雙擊使用；或只複製 `Nexora_V1.2.1.exe` 到新電腦再開設定頁的「開源工具中心」勾選批次下載。
-2. 直接雙擊 `Nexora_V1.2.1.exe` 即可使用（已內建系統管理員權限請求，不需安裝 Python 或 7-Zip）；程式會自動在 `.exe` 同目錄維護 `config/` 與 `logs/`。
+1. 若想**整包帶走已預裝好的開源工具**，直接複製整個 `dist\` 資料夾（含 `Nexora_V1.2.2.exe`、`config/`、`tools/`）到另一台 Windows 電腦即可雙擊使用；或只複製 `Nexora_V1.2.2.exe` 到新電腦再開設定頁的「開源工具中心」勾選批次下載。
+2. 直接雙擊 `Nexora_V1.2.2.exe` 即可使用（已內建系統管理員權限請求，不需安裝 Python 或 7-Zip）；程式會自動在 `.exe` 同目錄維護 `config/` 與 `logs/`。
 3. 回報問題時請附上 `logs/nexora.log`（診斷日誌，單檔 1 MB、保留最近 5 份；不含 webhook 網址與 token）。同一個資料夾只能開一個 Nexora，再次開啟會直接切回已開啟的視窗；放在不同資料夾的 Nexora 可以並存。
 4. 可於左下角「**設定**」分頁調整外觀配色、跨遊戲冷卻秒數、開源工具更新與 Discord / Telegram 通知（皆支援自動存檔與一鍵測試），並於每張卡片「編輯」調整 Watchdog 超時上限與殘留進程清理清單。
 5. 若您未來修改了原始碼並想重新打包，雙擊 [`build_exe.bat`](build_exe.bat) 即可重新產出對應版本的 `dist\Nexora_<版本號>.exe` 與 `dist\change_<版本號>.md`。

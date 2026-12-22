@@ -199,6 +199,7 @@ class ProcessRunner:
         self._watchdog_timer: Optional[threading.Timer] = None
         self._stop_requested = False
         self._timed_out = False
+        self._process_exited = False
         self._output_detached = False
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -217,7 +218,7 @@ class ProcessRunner:
         self._thread.start()
 
     def _pump_stdout(self, stream) -> None:
-        """獨立執行緒讀取子進程 stdout；EOF 即結束，不做忙迴圈。"""
+        """獨立執行緒讀取子進程 stdout；EOF 即結束，不做忙迴圈，結束時必定關閉管道。"""
         try:
             for raw_line in iter(stream.readline, b""):
                 if self._output_detached:
@@ -227,6 +228,11 @@ class ProcessRunner:
                     self.on_log(decoded, "stdout", None)
         except (OSError, ValueError):
             pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
 
     def join(self, timeout: Optional[float] = None) -> bool:
         """等待執行緒結束；回傳是否已結束（未啟動視為已結束）。"""
@@ -237,14 +243,16 @@ class ProcessRunner:
         return not thread.is_alive()
 
     def stop(self) -> None:
-        self._stop_requested = True
+        with self._lock:
+            self._stop_requested = True
+            pid = self._proc.pid if (self._proc is not None and not self._process_exited) else None
+            tailer = self._tailer
         self._cancel_watchdog()
-        pid = self.pid
         if pid is not None:
             self.on_log(f"正在強制中止進程樹 (PID: {pid})...", "system", LogLevel.SYSTEM)
             terminate_process_tree(pid)
-        if self._tailer is not None:
-            self._tailer.stop()
+        if tailer is not None:
+            tailer.stop()
 
     def _cancel_watchdog(self) -> None:
         with self._lock:
@@ -254,19 +262,22 @@ class ProcessRunner:
             timer.cancel()
 
     def _on_watchdog_timeout(self, timeout_label: str) -> None:
-        if self._stop_requested:
-            return
-        self._timed_out = True
-        pid = self.pid
+        with self._lock:
+            if self._stop_requested or self._process_exited:
+                return
+            if self._proc is None or self._proc.poll() is not None:
+                return
+            self._timed_out = True
+            pid = self._proc.pid
+            tailer = self._tailer
         self.on_log(
             f"[Watchdog] 任務已超過設定上限（{timeout_label}），強制中止進程樹以防止排程卡死！",
             "system",
             LogLevel.ERROR,
         )
-        if pid is not None:
-            terminate_process_tree(pid)
-        if self._tailer is not None:
-            self._tailer.stop()
+        terminate_process_tree(pid)
+        if tailer is not None:
+            tailer.stop()
 
     def _start_watchdog(self) -> None:
         if self.timeout_seconds_override is not None:
@@ -280,19 +291,23 @@ class ProcessRunner:
         timer = threading.Timer(timeout_sec, self._on_watchdog_timeout, args=(label,))
         timer.daemon = True
         with self._lock:
+            if self._stop_requested or self._process_exited:
+                return
             self._watchdog_timer = timer
-        timer.start()
+            timer.start()
         self.on_log(f"[Watchdog] 已啟用超時保護：{label}", "system", LogLevel.SYSTEM)
 
     def _start_log_tailer(self, cwd: str) -> None:
         if not self.task.log_watch_pattern.strip():
             return
-        self._tailer = LogTailer(
+        tailer = LogTailer(
             base_dir=cwd,
             pattern=self.task.log_watch_pattern,
             on_line=lambda line: self.on_log(line, "file", None),
         )
-        self._tailer.start()
+        with self._lock:
+            self._tailer = tailer
+        tailer.start()
         self.on_log(
             f"已啟用外部日誌追蹤：{self.task.log_watch_pattern}",
             "system",
@@ -347,9 +362,22 @@ class ProcessRunner:
         if os.name == "nt" and self.task.tool_type in {"python", "bat", "powershell"}:
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+        with self._lock:
+            if self._stop_requested:
+                self._process_exited = True
+                stopped_early = True
+            else:
+                stopped_early = False
+        if stopped_early:
+            self.on_log("任務在啟動前已由使用者停止。", "system", LogLevel.WARNING)
+            self.on_finish(-1, True, False, time.monotonic() - start_t)
+            return
+
         self.on_log(f"啟動指令：{subprocess.list2cmdline(cmd)}", "system", LogLevel.SYSTEM)
         self.on_log(f"工作目錄：{cwd}", "system", LogLevel.SYSTEM)
 
+        proc: Optional[subprocess.Popen[bytes]] = None
+        reader_started = False
         try:
             self._start_log_tailer(cwd)
             proc = subprocess.Popen(
@@ -366,7 +394,7 @@ class ProcessRunner:
                 stop_before_start = self._stop_requested
             self.on_log(f"進程已啟動 (PID: {proc.pid})", "system", LogLevel.SYSTEM)
             if stop_before_start:
-                # 使用者在 PID 尚未取得時已按下停止，stop() 當時找不到進程，這裡補上中止。
+                # 使用者在 Popen 執行期間按下停止，stop() 當時找不到進程，這裡補上中止。
                 self.on_log(f"偵測到啟動前已要求停止，立即中止進程樹 (PID: {proc.pid})...", "system", LogLevel.SYSTEM)
                 terminate_process_tree(proc.pid)
             else:
@@ -380,10 +408,16 @@ class ProcessRunner:
                 daemon=True,
             )
             reader.start()
+            reader_started = True
 
             exit_code = proc.wait()
+            with self._lock:
+                self._process_exited = True
+            # 主進程已結束，立即取消 Watchdog，避免在排空管道期間誤觸超時
+            self._cancel_watchdog()
+
             # 主進程結束後給 reader 一點時間吐完管道內剩餘輸出；
-            # 若孫進程仍握著管道，不再等待，避免任務永遠卡在 RUNNING。
+            # 若孫進程仍握著管道，不再等待，避免任務永遠卡在 RUNNING（管道由 _pump_stdout finally 關閉）。
             reader.join(timeout=_READER_DRAIN_TIMEOUT_SEC)
             if reader.is_alive():
                 self._output_detached = True
@@ -392,13 +426,15 @@ class ProcessRunner:
                     "system",
                     LogLevel.WARNING,
                 )
-            else:
+        except OSError as exc:
+            with self._lock:
+                self._process_exited = True
+            self._cancel_watchdog()
+            if proc is not None and proc.stdout is not None and not reader_started:
                 try:
                     proc.stdout.close()
                 except OSError:
                     pass
-        except OSError as exc:
-            self._cancel_watchdog()
             if getattr(exc, "winerror", None) == 740:
                 self.on_log(
                     "Windows 拒絕啟動（WinError 740：目標程式需要系統管理員權限）。請點選左側「以管理員重啟」或勾選此任務的「需管理員權限」。",
@@ -412,7 +448,14 @@ class ProcessRunner:
             self.on_finish(-1, self._stop_requested, self._timed_out, time.monotonic() - start_t)
             return
         except Exception as exc:
+            with self._lock:
+                self._process_exited = True
             self._cancel_watchdog()
+            if proc is not None and proc.stdout is not None and not reader_started:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
             self.on_log(f"執行期間發生未預期錯誤：{exc}", "system", LogLevel.ERROR)
             if self._tailer is not None:
                 self._tailer.stop()

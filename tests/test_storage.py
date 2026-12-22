@@ -5,9 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from src.models import AppSettings, ScheduleRule, TaskConfig
-from src.storage import ConfigStorage
+from src.storage import ConfigStorage, write_text_atomic
 
 
 class TestConfigStorage(unittest.TestCase):
@@ -62,7 +63,7 @@ class TestConfigStorage(unittest.TestCase):
             self.assertFalse(loaded_settings.serialize_execution)
             self.assertEqual(loaded_settings.max_log_lines, 8000)
 
-    def test_corrupted_json_falls_back_and_backs_up(self) -> None:
+    def test_corrupted_json_falls_back_and_backs_up_with_timestamp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             config_dir = Path(tmp)
             storage = ConfigStorage(config_dir)
@@ -70,7 +71,86 @@ class TestConfigStorage(unittest.TestCase):
 
             loaded = storage.load_tasks()
             self.assertEqual(loaded, [])
-            self.assertTrue((config_dir / "tasks.json.corrupted").exists())
+            backups = list(config_dir.glob("tasks.json.corrupted.*"))
+            self.assertEqual(len(backups), 1)
+
+            # 第二次毀損必須產生獨立備份檔，不可覆蓋前次備份
+            storage.tasks_path.write_text("{broken again!!!", encoding="utf-8")
+            self.assertEqual(storage.load_tasks(), [])
+            backups2 = list(config_dir.glob("tasks.json.corrupted.*"))
+            self.assertEqual(len(backups2), 2)
+
+    def test_invalid_utf8_bytes_falls_back_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp)
+            storage = ConfigStorage(config_dir)
+            storage.settings_path.write_bytes(b"\xff\xfe\x00\x80invalid-utf8")
+
+            loaded = storage.load_settings()
+            self.assertIsInstance(loaded, AppSettings)
+            backups = list(config_dir.glob("settings.json.corrupted.*"))
+            self.assertEqual(len(backups), 1)
+
+    def test_utf8_bom_json_loads_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp)
+            storage = ConfigStorage(config_dir)
+            storage.settings_path.write_bytes('{"color_scheme": "blue"}'.encode("utf-8-sig"))
+
+            loaded = storage.load_settings()
+            self.assertEqual(loaded.color_scheme, "blue")
+
+    def test_permission_error_retries_and_does_not_silently_wipe_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp)
+            storage = ConfigStorage(config_dir)
+            storage.save_settings(AppSettings(color_scheme="green"))
+
+            # 短暫 PermissionError：重試後應成功讀取
+            real_read = Path.read_text
+            calls = {"n": 0}
+
+            def _flaky_read(self_path, *args, **kwargs):
+                calls["n"] += 1
+                if calls["n"] <= 2:
+                    raise PermissionError("antivirus lock")
+                return real_read(self_path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", _flaky_read), patch("src.storage.time.sleep"):
+                loaded = storage.load_settings()
+            self.assertEqual(loaded.color_scheme, "green")
+            self.assertEqual(calls["n"], 3)
+
+            # 持續 PermissionError：應往上拋出，不可將原檔改名為 .corrupted 或靜默回退空值
+            with patch.object(Path, "read_text", side_effect=PermissionError("locked")), patch("src.storage.time.sleep"):
+                with self.assertRaises(PermissionError):
+                    storage.load_settings()
+            self.assertTrue(storage.settings_path.exists())
+            self.assertEqual(list(config_dir.glob("settings.json.corrupted.*")), [])
+
+    def test_atomic_write_retries_permission_error_and_cleans_tmp_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "data.json"
+            real_replace = __import__("os").replace
+            attempts = {"n": 0}
+
+            def _flaky_replace(src, dst):
+                attempts["n"] += 1
+                if attempts["n"] == 1:
+                    raise PermissionError("busy")
+                return real_replace(src, dst)
+
+            with patch("src.storage.os.replace", side_effect=_flaky_replace), patch("src.storage.time.sleep"):
+                write_text_atomic(target, '{"ok": true}')
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"ok": true}')
+            self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+
+            # 持續失敗時應清理暫存檔
+            with patch("src.storage.os.replace", side_effect=PermissionError("stuck")), patch("src.storage.time.sleep"):
+                with self.assertRaises(PermissionError):
+                    write_text_atomic(target, '{"ok": false}')
+            self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"ok": true}')
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-﻿"""Nexora V1.2.1 主視窗框架：更緊湊的預設視窗、日誌置於詳情面板下方、原子化安全升級、診斷日誌與單一實例、官方遊戲應用程式圖示與可開關日誌面板。"""
+﻿"""Nexora V1.2.2 主視窗框架：更緊湊的預設視窗、日誌置於詳情面板下方、原子化安全升級、診斷日誌與單一實例、官方遊戲應用程式圖示與可開關日誌面板。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from src.core.machine_profiles import MachineProfileManager
 from src.core.scheduler import SchedulerEngine
 from src.core.task_manager import TaskManager
 from src.core.tool_installer import ToolInstaller
-from src.utils.logging_setup import log_unhandled
+from src.utils.logging_setup import log_unhandled, shutdown_logging
 from src.utils.single_instance import SingleInstance
 from src.models import LAYOUT_VERSION, AppSettings, LogEntry, UIEvent, migrate_window_geometry
 from src.storage import ConfigStorage
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 _CLOSE_WAIT_TIMEOUT_SEC = 6.0
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.2.1"
+APP_VERSION = "V1.2.2"
 
 SIDEBAR_EXPANDED_WIDTH = 176
 SIDEBAR_COLLAPSED_WIDTH = 56
@@ -62,6 +62,8 @@ class App(ctk.CTk):
         self.configure(fg_color=theme.BG_MAIN)
         self._logo_ctk_image: Optional[ctk.CTkImage] = None
         self._window_icon_photo: object = None
+        self._icon_after_id: Optional[str] = None
+        self._poll_after_id: Optional[str] = None
         self._apply_window_icon()
 
         self.task_manager = TaskManager(self.storage, self.settings, project_root=self.project_root)
@@ -121,7 +123,7 @@ class App(ctk.CTk):
         self._bind_shortcuts()
         self.scheduler.start()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.after(POLL_INTERVAL_ACTIVE_MS, self._poll_events)
+        self._poll_after_id = self.after(POLL_INTERVAL_ACTIVE_MS, self._poll_events)
 
     def _resolve_asset_path(self, filename: str) -> Optional[Path]:
         candidates: list[Path] = []
@@ -153,6 +155,9 @@ class App(ctk.CTk):
         ico_str = str(ico_path)
 
         def _set_ico() -> None:
+            self._icon_after_id = None
+            if not self.winfo_exists():
+                return
             try:
                 self.iconbitmap(ico_str)
                 self.wm_iconbitmap(default=ico_str)
@@ -161,7 +166,7 @@ class App(ctk.CTk):
 
         _set_ico()
         # CustomTkinter 會在視窗初始化後約 200ms 嘗試套用預設圖示，延遲再強制套用一次確保生效
-        self.after(250, _set_ico)
+        self._icon_after_id = self.after(250, _set_ico)
 
     def _load_sidebar_logo(self) -> Optional[ctk.CTkImage]:
         png_path = self._resolve_asset_path("nexora.png")
@@ -737,6 +742,9 @@ class App(ctk.CTk):
         self._missed_notice_items = []
 
     def _poll_events(self) -> None:
+        self._poll_after_id = None
+        if not self.winfo_exists():
+            return
         events = self.task_manager.drain_events(max_items=150)
         log_batch: list[LogEntry] = []
         status_changed = False
@@ -782,7 +790,50 @@ class App(ctk.CTk):
             if (events or is_busy)
             else POLL_INTERVAL_IDLE_MS
         )
-        self.after(next_ms, self._poll_events)
+        self._poll_after_id = self.after(next_ms, self._poll_events)
+
+    def _cancel_pending_after_callbacks(self) -> None:
+        """銷毀視窗前取消所有已排程的 after() 回呼，避免 Tk 出現 invalid command name 警訊。"""
+        for attr in ("_poll_after_id", "_icon_after_id", "_settings_save_after_id", "_missed_notice_after_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        if self.scheduler_view is not None:
+            self.scheduler_view.cancel_timers()
+        if self.dashboard_view is not None:
+            reload_id = getattr(self.dashboard_view, "_log_reload_after_id", None)
+            if reload_id is not None:
+                try:
+                    self.dashboard_view.after_cancel(reload_id)
+                except Exception:
+                    pass
+                self.dashboard_view._log_reload_after_id = None
+            log_panel = getattr(self.dashboard_view, "log_panel", None)
+            if log_panel is not None:
+                search_id = getattr(log_panel, "_log_search_after_id", None)
+                if search_id is not None:
+                    try:
+                        log_panel.after_cancel(search_id)
+                    except Exception:
+                        pass
+                    log_panel._log_search_after_id = None
+        # 僅取消尚未觸發的 CustomTkinter 內部計時器，不直接 deletecommand，避免與子元件 Misc.destroy() 衝突
+        try:
+            for after_id in self.tk.call("after", "info"):
+                try:
+                    self.tk.call("after", "cancel", after_id)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def destroy(self) -> None:
+        self._cancel_pending_after_callbacks()
+        super().destroy()
 
     def report_callback_exception(self, exc: type[BaseException], val: BaseException, tb: object) -> None:
         """Tk 事件回呼中的例外：寫入日誌，再沿用 Tk 預設處理（輸出到 stderr）。"""
@@ -790,18 +841,36 @@ class App(ctk.CTk):
         super().report_callback_exception(exc, val, tb)  # type: ignore[arg-type]
 
     def _on_close(self) -> None:
-        if self.task_manager.has_active_tasks():
+        has_tasks = self.task_manager.has_active_tasks()
+        has_installs = self.tool_installer.has_active_installs() or (
+            self.settings_view is not None and self.settings_view.has_active_tool_jobs()
+        )
+        if has_tasks or has_installs:
+            reasons: list[str] = []
+            if has_tasks:
+                reasons.append("自動化任務正在執行或排隊中")
+            if has_installs:
+                reasons.append("開源工具正在下載、升級或收納中")
+            detail = "與".join(reasons)
             if not messagebox.askyesno(
                 "確認關閉",
-                "目前仍有自動化任務正在執行或排隊中，關閉視窗將強制中止所有任務。\n確定要結束程式嗎？",
+                f"目前仍有{detail}，關閉視窗將強制中止這些作業。\n確定要結束程式嗎？",
                 parent=self,
             ):
                 return
-            # 先停排程，避免等待期間又派發新任務；再等進程樹確實結束，
+            # 先停排程，避免等待期間又派發新任務；再取消工具下載並等進程樹確實結束，
             # 否則主程式結束時背景停止執行緒會被直接砍掉，工具／遊戲會繼續執行。
             self.scheduler.stop()
-            if not self.task_manager.stop_all(wait_timeout=_CLOSE_WAIT_TIMEOUT_SEC):
+            if has_installs and self.settings_view is not None:
+                self.settings_view.cancel_active_tool_jobs()
+            if has_tasks and not self.task_manager.stop_all(wait_timeout=_CLOSE_WAIT_TIMEOUT_SEC):
                 logger.warning("關閉程式時有任務在 %.0f 秒內未能完全結束。", _CLOSE_WAIT_TIMEOUT_SEC)
+
+        if self.settings_view is not None:
+            try:
+                self.settings_view.flush_pending_auto_save()
+            except Exception as exc:
+                logger.warning("關閉視窗前儲存設定頁待存變更失敗：%s", exc)
 
         try:
             self.settings.window_geometry = self.geometry()
@@ -811,5 +880,9 @@ class App(ctk.CTk):
             logger.warning("關閉視窗時儲存視窗幾何資訊失敗：%s", exc)
 
         self.scheduler.stop()
+        self._cancel_pending_after_callbacks()
         logger.info("Nexora 正常關閉。")
+        if self._single_instance is not None:
+            self._single_instance.release()
+        shutdown_logging()
         self.destroy()

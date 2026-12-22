@@ -335,6 +335,7 @@ class NotificationSection:
     ) -> None:
         self._host = host
         self._on_status_feedback = on_status_feedback
+        self._dc_url_visible = False
         self._tg_token_visible = False
 
         card = create_section_card(parent, section_idx, "完成通知整合")
@@ -353,14 +354,28 @@ class NotificationSection:
             text_color=theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=0, column=0, sticky="w", padx=(0, 10))
-        ctk.CTkEntry(
+        self.discord_entry = ctk.CTkEntry(
             dc_line,
             textvariable=self.discord_var,
             placeholder_text="https://discord.com/api/webhooks/...",
+            show="*",
             font=(theme.MONO_FONT_FAMILY, 11),
             bg_color=theme.BG_CARD,
             height=30,
-        ).grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        )
+        self.discord_entry.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        self.dc_url_toggle_btn = theme.FlatButton(
+            dc_line,
+            text="顯示",
+            font=(theme.FONT_FAMILY, 11),
+            fg_color=theme.NEUTRAL_BTN,
+            hover_color=theme.NEUTRAL_BTN_HOVER,
+            text_color=theme.TEXT_PRIMARY,
+            padx=10,
+            pady=5,
+            command=self._toggle_dc_url_visibility,
+        )
+        self.dc_url_toggle_btn.grid(row=0, column=2, padx=(0, 6))
         self.dc_test_btn = theme.FlatButton(
             dc_line,
             text="📨 發送測試",
@@ -372,7 +387,7 @@ class NotificationSection:
             pady=5,
             command=self._test_discord,
         )
-        self.dc_test_btn.grid(row=0, column=2)
+        self.dc_test_btn.grid(row=0, column=3)
 
         add_divider(card, 1)
 
@@ -473,6 +488,11 @@ class NotificationSection:
             text_color=theme.TEXT_PRIMARY,
         )
         self.notify_failure_check.pack(anchor="w")
+
+    def _toggle_dc_url_visibility(self) -> None:
+        self._dc_url_visible = not self._dc_url_visible
+        self.discord_entry.configure(show="" if self._dc_url_visible else "*")
+        self.dc_url_toggle_btn.configure(text="隱藏" if self._dc_url_visible else "顯示")
 
     def _toggle_tg_token_visibility(self) -> None:
         self._tg_token_visible = not self._tg_token_visible
