@@ -255,6 +255,13 @@ class TaskManager:
         ordered = [self._tasks[tid] for tid in self._task_order if tid in self._tasks]
         self.storage.save_tasks(ordered)
 
+    def _persist_tasks_best_effort_locked(self) -> None:
+        """執行流程中的寫檔（啟動、結束）不得因檔案被鎖而中斷狀態更新與佇列派發；失敗只記錄，下次寫入會再存整份清單。"""
+        try:
+            self._persist_tasks_locked()
+        except Exception as exc:
+            logger.error("任務清單寫檔失敗，執行流程照常進行（下次變更時會重新寫入）：%s", exc)
+
     # ------------------------------------------------------------------
     # 狀態與日誌查詢
     # ------------------------------------------------------------------
@@ -555,7 +562,7 @@ class TaskManager:
         self._cancel_cooldown_locked()
         self._run_started_at[task.id] = time.monotonic()
         task.last_run_at = now_str()
-        self._persist_tasks_locked()
+        self._persist_tasks_best_effort_locked()
         self._set_status_locked(task.id, TaskStatus.RUNNING)
 
         launch_task = task
@@ -625,7 +632,7 @@ class TaskManager:
             task = self._tasks.get(task_id)
             if task is not None:
                 task.last_exit_code = exit_code
-                self._persist_tasks_locked()
+                self._persist_tasks_best_effort_locked()
                 notify_task = task
 
             if timed_out:

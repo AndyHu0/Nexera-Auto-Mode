@@ -13,7 +13,7 @@ import threading
 from typing import Any, Optional
 
 from src.core.config_adapters import BaseConfigAdapter, build_all_adapters
-from src.storage import write_text_atomic
+from src.storage import quarantine_corrupted_file, read_json_file, write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -226,21 +226,18 @@ class MachineProfileManager:
         self._lock = threading.RLock()
 
     def _read_all(self) -> dict[str, dict[str, str]]:
+        """讀取所有電腦的 Profile。檔案損毀時先備份再回傳空值；暫時性 I/O 錯誤則重拋，不得覆寫原檔。"""
         with self._lock:
-            if not self.profile_path.is_file():
+            raw = read_json_file(self.profile_path, {}, dict)
+            machines = raw.get("machines", {})
+            if not isinstance(machines, dict):
+                quarantine_corrupted_file(self.profile_path, "machines 欄位不是物件")
                 return {}
-            try:
-                raw = json.loads(self.profile_path.read_text(encoding="utf-8-sig"))
-                machines = raw.get("machines", {}) if isinstance(raw, dict) else {}
-                if not isinstance(machines, dict):
-                    return {}
-                return {
-                    str(k): {str(tk): str(tv) for tk, tv in v.items()}
-                    for k, v in machines.items()
-                    if isinstance(v, dict)
-                }
-            except Exception:
-                return {}
+            return {
+                str(k): {str(tk): str(tv) for tk, tv in v.items()}
+                for k, v in machines.items()
+                if isinstance(v, dict)
+            }
 
     def _write_all(self, machines: dict[str, dict[str, str]]) -> None:
         with self._lock:

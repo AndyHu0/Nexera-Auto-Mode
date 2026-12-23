@@ -44,6 +44,14 @@ def _write_text_atomic(path: Path, text: str) -> None:
     write_text_atomic(path, text)
 
 
+class ConfigFileError(RuntimeError):
+    """設定檔存在但無法解析（非標準 JSON、非物件）時拋出；寫入端據此拒絕覆寫，以保護使用者原有設定。"""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(f"{path.name} {reason}，為保護原檔已拒絕寫入。請先修復或移除該檔案後再試。")
+        self.path = path
+
+
 def _read_json_safe(path: Path) -> Optional[dict[str, Any]]:
     if not path.is_file():
         return None
@@ -52,6 +60,19 @@ def _read_json_safe(path: Path) -> Optional[dict[str, Any]]:
         return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def _read_json_strict(path: Path) -> Optional[dict[str, Any]]:
+    """檔案不存在回傳 None；存在但無法解析或頂層不是物件則拋出 ConfigFileError（絕不當作空設定）。"""
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError as exc:  # JSONDecodeError、UnicodeDecodeError 皆為 ValueError
+        raise ConfigFileError(path, f"無法解析（{exc}）") from exc
+    if not isinstance(data, dict):
+        raise ConfigFileError(path, "頂層不是 JSON 物件")
+    return data
 
 
 def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
@@ -534,8 +555,18 @@ class OkScriptConfigAdapter(BaseConfigAdapter):
         return self.configs_dir / "devices.json"
 
     def load(self) -> LoadedToolConfig:
-        basic = _read_json_safe(self.basic_path)
-        devices = _read_json_safe(self.devices_path)
+        try:
+            basic = _read_json_strict(self.basic_path)
+            devices = _read_json_strict(self.devices_path)
+        except (ConfigFileError, OSError) as exc:
+            return LoadedToolConfig(
+                tool_id=self.tool_id,
+                game=self.game,
+                title=self.title,
+                config_files=[self.basic_path, self.devices_path],
+                initialized=False,
+                info_message=f"無法讀取 ok-script 設定檔，已停止編輯以保護原檔：{exc}",
+            )
         if basic is None and devices is None:
             return LoadedToolConfig(
                 tool_id=self.tool_id,
@@ -570,24 +601,28 @@ class OkScriptConfigAdapter(BaseConfigAdapter):
 
     def save(self, values: dict[str, Any]) -> None:
         self.configs_dir.mkdir(parents=True, exist_ok=True)
+        # 各檔案僅在需要寫入時讀取並驗證；無法解析即拋出，不以空設定取代原檔。
         if "pc_full_path" in values:
-            devices = _read_json_safe(self.devices_path) or {
-                "preferred": "",
-                "pc_full_path": "",
-                "capture": "windows",
-                "selected_exe": "",
-                "selected_hwnd": 0,
-                "interaction": "",
-            }
+            devices = _read_json_strict(self.devices_path)
+            if devices is None:
+                devices = {
+                    "preferred": "",
+                    "pc_full_path": "",
+                    "capture": "windows",
+                    "selected_exe": "",
+                    "selected_hwnd": 0,
+                    "interaction": "",
+                }
             devices["pc_full_path"] = str(values["pc_full_path"])
             _write_json_atomic(self.devices_path, devices)
 
-        basic = _read_json_safe(self.basic_path) or {}
-        for k, v in values.items():
-            if k == "pc_full_path":
-                continue
-            basic[k] = v
-        _write_json_atomic(self.basic_path, basic)
+        basic_updates = {k: v for k, v in values.items() if k != "pc_full_path"}
+        if basic_updates:
+            basic = _read_json_strict(self.basic_path)
+            if basic is None:
+                basic = {}
+            basic.update(basic_updates)
+            _write_json_atomic(self.basic_path, basic)
 
 
 class BetterGIConfigAdapter(BaseConfigAdapter):
