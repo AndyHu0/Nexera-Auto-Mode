@@ -1,4 +1,4 @@
-﻿"""MaaEnd (MXU) 風格雙欄一體化任務工作台（Nexora V1.2.3）：
+﻿"""MaaEnd (MXU) 風格雙欄一體化任務工作台（Nexora V1.2.4）：
 
 - 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、即時篩選、上下排序、Hover 回饋、佇列提示與末端新增入口）
 - 右欄上方（TaskDetailPanel）：選中遊戲控制面板（快捷啟動模式切換、啟動每日、即時耗時、日誌開關與原工具介面）
@@ -21,6 +21,7 @@ from src.ui import theme
 from src.ui.components.game_list_panel import GameListPanel, GameListRow
 from src.ui.components.log_panel import LogPanel, MAX_DISPLAYED_LOG_LINES
 from src.ui.components.task_detail_panel import TaskDetailPanel
+from src.ui.ui_dispatch import post_to_ui, run_if_alive
 from src.ui.dialogs.task_dialog import TaskDialog
 from src.utils.win_admin import open_in_explorer
 
@@ -289,18 +290,16 @@ class WorkbenchView(ctk.CTkFrame):
             try:
                 # 只補空白或已失效的路徑；仍有效的手動設定一律保留。
                 found = self.machine_profiles.auto_detect_and_apply(overwrite_existing=False)
-                if self.winfo_exists():
-                    self.after(0, lambda: self._on_detect_done(found))
+                # 背景執行緒不得直接操作 Tk：結果交回主執行緒佇列處理
+                post_to_ui(lambda: run_if_alive(self, lambda: self._on_detect_done(found)))
             except Exception as exc:
                 err = str(exc)
-                if self.winfo_exists():
-                    self.after(
-                        0,
-                        lambda: (
-                            self.list_panel.set_detecting(False),
-                            messagebox.showerror("偵測失敗", err, parent=self.winfo_toplevel()),
-                        ),
-                    )
+
+                def _on_error() -> None:
+                    self.list_panel.set_detecting(False)
+                    messagebox.showerror("偵測失敗", err, parent=self.winfo_toplevel())
+
+                post_to_ui(lambda: run_if_alive(self, _on_error))
 
         threading.Thread(target=_worker, name="DetectGames", daemon=True).start()
 
@@ -326,9 +325,13 @@ class WorkbenchView(ctk.CTkFrame):
         tasks = self.task_manager.list_tasks()
         if not tasks:
             return
+        if self.task_manager.settings.serialize_execution:
+            mode_text = "依序排入執行（前一個結束並冷卻後自動啟動下一個）"
+        else:
+            mode_text = "同時啟動（已關閉防衝突排隊，與手動啟動相同）"
         if not messagebox.askyesno(
             "全部依序啟動每日",
-            f"即將依序排入執行全部 {len(tasks)} 個遊戲工具的每日任務（前一個結束並冷卻後自動啟動下一個）。\n確定開始嗎？",
+            f"即將{mode_text}全部 {len(tasks)} 個遊戲工具的每日任務。\n確定開始嗎？",
             parent=self.winfo_toplevel(),
         ):
             return

@@ -129,6 +129,7 @@ def main() -> None:
     install_exception_hooks()
 
     try:
+        from src.storage import ConfigLockedError
         from src.ui.app import APP_VERSION, App
 
         logging.getLogger("src.main").info(
@@ -140,6 +141,11 @@ def main() -> None:
         )
         app = App(project_root=project_root, single_instance=instance)
         app.mainloop()
+    except ConfigLockedError as exc:
+        # 設定檔持續被鎖定：已在使用者同意下中止，原檔未被修改，不顯示程式錯誤堆疊
+        logging.getLogger("src.main").error("設定檔被鎖定，取消本次啟動：%s", exc)
+        _show_fatal_error(project_root, f"設定檔 {exc.file_name} 持續被其他程式鎖定，本次啟動已取消（原檔未被修改）。\n請關閉占用該檔案的程式後重新啟動。")
+        sys.exit(1)
     except Exception:
         logging.getLogger("src.main").exception("啟動或執行期間發生致命錯誤")
         _show_fatal_error(project_root, traceback.format_exc())
