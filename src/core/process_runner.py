@@ -16,7 +16,7 @@ import psutil
 
 from src.core.log_tailer import LogTailer, decode_bytes
 from src.models import LogLevel, TaskConfig, resolve_portable_path
-from src.utils.win_admin import is_admin, launch_elevated_detached
+from src.utils.win_admin import ElevatedProcess, is_admin, launch_elevated_process
 
 # 主進程結束後，等待輸出讀取執行緒吐完管道殘餘資料的上限秒數。
 _READER_DRAIN_TIMEOUT_SEC = 2.0
@@ -174,6 +174,9 @@ def cleanup_residual_processes(
     return killed
 
 
+_ELEVATED_POLL_MS = 500
+
+
 class ProcessRunner:
     """單一任務之執行控制單元，整合 stdout 串流、外部日誌追蹤與 Watchdog 超時保護。"""
 
@@ -201,6 +204,7 @@ class ProcessRunner:
         self._timed_out = False
         self._process_exited = False
         self._output_detached = False
+        self._elevated: Optional[ElevatedProcess] = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
 
@@ -247,12 +251,60 @@ class ProcessRunner:
             self._stop_requested = True
             pid = self._proc.pid if (self._proc is not None and not self._process_exited) else None
             tailer = self._tailer
+            elevated = self._elevated
+            if elevated is not None:
+                # 持鎖終止，避免與執行緒端的 close() 競爭已關閉的控制代碼
+                self.on_log("正在請求中止提權執行的進程...", "system", LogLevel.SYSTEM)
+                if not elevated.terminate():
+                    self.on_log(
+                        "無法直接中止提權執行的進程（權限不足），將持續等待其結束後才釋放佇列。",
+                        "system",
+                        LogLevel.WARNING,
+                    )
         self._cancel_watchdog()
         if pid is not None:
             self.on_log(f"正在強制中止進程樹 (PID: {pid})...", "system", LogLevel.SYSTEM)
             terminate_process_tree(pid)
         if tailer is not None:
             tailer.stop()
+
+    def _run_elevated(self, executable: str, arguments: str, cwd: str, start_t: float) -> None:
+        """以 UAC 提權執行目標程式，並等待其真正結束後才回報結果（佇列在此之前不會放行）。"""
+        proc, msg = launch_elevated_process(executable, arguments, cwd)
+        if proc is None:
+            self.on_log(msg, "system", LogLevel.ERROR)
+            self.on_finish(-1, self._stop_requested, False, time.monotonic() - start_t)
+            return
+
+        self.on_log(msg, "system", LogLevel.SYSTEM)
+        with self._lock:
+            self._elevated = proc
+            stop_before_start = self._stop_requested
+        if stop_before_start:
+            self.on_log("偵測到啟動前已要求停止，請求中止提權行程...", "system", LogLevel.SYSTEM)
+            proc.terminate()
+
+        exit_code: Optional[int] = None
+        try:
+            while not proc.wait(_ELEVATED_POLL_MS):
+                pass
+            exit_code = proc.exit_code()
+        except OSError as exc:
+            self.on_log(f"無法追蹤提權行程的結束狀態：{exc}", "system", LogLevel.ERROR)
+        finally:
+            with self._lock:
+                self._elevated = None
+                self._process_exited = True
+            proc.close()
+
+        elapsed = time.monotonic() - start_t
+        if self._stop_requested:
+            self.on_log(f"提權行程已結束（退出碼：{exit_code}）。", "system", LogLevel.WARNING)
+        elif exit_code == 0:
+            self.on_log(f"提權任務已正常結束（退出碼：0，耗時 {elapsed:.1f} 秒）。", "system", LogLevel.SUCCESS)
+        else:
+            self.on_log(f"提權任務異常結束（退出碼：{exit_code}，耗時 {elapsed:.1f} 秒）。", "system", LogLevel.ERROR)
+        self.on_finish(exit_code if exit_code is not None else -1, self._stop_requested, False, elapsed)
 
     def _cancel_watchdog(self) -> None:
         with self._lock:
@@ -343,9 +395,7 @@ class ProcessRunner:
             cmd = build_command(self.task, base_dir=self.base_dir, mode_label=self.mode_label)
             target_exe = cmd[0]
             arg_str = subprocess.list2cmdline(cmd[1:]) if len(cmd) > 1 else ""
-            ok, msg = launch_elevated_detached(target_exe, arg_str, cwd)
-            self.on_log(msg, "system", LogLevel.SYSTEM if ok else LogLevel.ERROR)
-            self.on_finish(0 if ok else -1, False, False, time.monotonic() - start_t)
+            self._run_elevated(target_exe, arg_str, cwd, start_t)
             return
 
         cmd = build_command(self.task, base_dir=self.base_dir, mode_label=self.mode_label)

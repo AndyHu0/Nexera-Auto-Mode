@@ -1,4 +1,4 @@
-﻿"""Nexora V1.2.3 主視窗框架：更緊湊的預設視窗、日誌置於詳情面板下方、原子化安全升級、診斷日誌與單一實例、官方遊戲應用程式圖示與可開關日誌面板。"""
+﻿"""Nexora V1.2.4 主視窗框架：更緊湊的預設視窗、日誌置於詳情面板下方、原子化安全升級、診斷日誌與單一實例、官方遊戲應用程式圖示與可開關日誌面板。"""
 
 from __future__ import annotations
 
@@ -19,10 +19,12 @@ from src.utils.single_instance import SingleInstance
 from src.models import LAYOUT_VERSION, AppSettings, LogEntry, UIEvent, migrate_window_geometry
 from src.storage import ConfigStorage
 from src.ui import icons, theme
+from src.ui.ui_dispatch import drain_ui_queue
 from src.ui.views.scheduler_view import SchedulerView
 from src.ui.views.settings_view import SettingsView
 from src.ui.views.workbench_view import WorkbenchView
 from src.utils.win_admin import relaunch_as_admin
+from src.utils.win_dialogs import ask_retry_config_locked
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +32,7 @@ logger = logging.getLogger(__name__)
 _CLOSE_WAIT_TIMEOUT_SEC = 6.0
 
 APP_NAME = "Nexora"
-APP_VERSION = "V1.2.3"
+APP_VERSION = "V1.2.4"
 
 SIDEBAR_EXPANDED_WIDTH = 176
 SIDEBAR_COLLAPSED_WIDTH = 56
@@ -42,7 +44,7 @@ class App(ctk.CTk):
     def __init__(self, project_root: Path, single_instance: Optional[SingleInstance] = None) -> None:
         self.project_root = project_root
         self._single_instance = single_instance
-        self.storage = ConfigStorage(project_root / "config")
+        self.storage = ConfigStorage(project_root / "config", on_locked=ask_retry_config_locked)
         self.settings: AppSettings = self.storage.load_settings()
 
         ctk.set_appearance_mode(self.settings.appearance_mode)
@@ -745,6 +747,8 @@ class App(ctk.CTk):
         self._poll_after_id = None
         if not self.winfo_exists():
             return
+        # 先處理背景執行緒交回的 Tk 操作（僅在主執行緒執行）
+        drain_ui_queue()
         events = self.task_manager.drain_events(max_items=150)
         log_batch: list[LogEntry] = []
         status_changed = False
