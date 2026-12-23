@@ -236,6 +236,19 @@ class TaskConfig:
         return cls(**filtered)
 
 
+def _coerce_weekday(value: Any) -> Optional[int]:
+    """將星期值（0=週一 … 6=週日，允許數字字串）轉為 int；無效值回傳 None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        day = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        day = int(value.strip())
+    else:
+        return None
+    return day if 0 <= day <= 6 else None
+
+
 @dataclass
 class ScheduleRule:
     id: str = field(default_factory=lambda: new_id("sched"))
@@ -253,7 +266,7 @@ class ScheduleRule:
     last_missed_notified: Optional[str] = None
 
     def normalized_weekdays(self) -> list[int]:
-        days = sorted({int(d) for d in self.weekdays if 0 <= int(d) <= 6})
+        days = sorted({d for d in (_coerce_weekday(v) for v in self.weekdays) if d is not None})
         return days if days else [0, 1, 2, 3, 4, 5, 6]
 
     def summary_text(self) -> str:
@@ -269,6 +282,7 @@ class ScheduleRule:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ScheduleRule":
+        """從設定檔還原規則；型別異常的欄位在此正規化，讓單一壞規則不致於影響排程引擎的其他規則。"""
         valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
         filtered = {k: v for k, v in data.items() if k in valid_keys}
         if not filtered.get("id"):
@@ -277,6 +291,15 @@ class ScheduleRule:
             filtered["frequency"] = "daily"
         if not isinstance(filtered.get("task_ids"), list):
             filtered["task_ids"] = []
+        if "time_hhmm" in filtered and not isinstance(filtered["time_hhmm"], str):
+            # 時間異常時停用觸發（空字串無法解析），等待使用者於介面修正，而非改用預設時間。
+            filtered["time_hhmm"] = ""
+        if "weekdays" in filtered:
+            raw_days = filtered["weekdays"]
+            if isinstance(raw_days, list):
+                filtered["weekdays"] = [d for d in (_coerce_weekday(v) for v in raw_days) if d is not None]
+            else:
+                del filtered["weekdays"]
         return cls(**filtered)
 
 

@@ -1,4 +1,4 @@
-﻿"""MaaEnd (MXU) 風格雙欄一體化任務工作台（Nexora V1.2.2）：
+﻿"""MaaEnd (MXU) 風格雙欄一體化任務工作台（Nexora V1.2.3）：
 
 - 左欄（GameListPanel）：遊戲實例垂直列表（差異更新、即時篩選、上下排序、Hover 回饋、佇列提示與末端新增入口）
 - 右欄上方（TaskDetailPanel）：選中遊戲控制面板（快捷啟動模式切換、啟動每日、即時耗時、日誌開關與原工具介面）
@@ -287,7 +287,8 @@ class WorkbenchView(ctk.CTkFrame):
 
         def _worker() -> None:
             try:
-                found = self.machine_profiles.auto_detect_and_apply(overwrite_existing=True)
+                # 只補空白或已失效的路徑；仍有效的手動設定一律保留。
+                found = self.machine_profiles.auto_detect_and_apply(overwrite_existing=False)
                 if self.winfo_exists():
                     self.after(0, lambda: self._on_detect_done(found))
             except Exception as exc:

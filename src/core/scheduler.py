@@ -31,6 +31,8 @@ MissedItem = tuple[ScheduleRule, datetime]
 
 
 def parse_hhmm(time_hhmm: str) -> Optional[tuple[int, int]]:
+    if not isinstance(time_hhmm, str):
+        return None
     try:
         parts = time_hhmm.strip().split(":")
         if len(parts) != 2:
@@ -143,6 +145,7 @@ class SchedulerEngine:
         self._thread: Optional[threading.Thread] = None
         self._last_error_sig = ""
         self._last_error_at = 0.0
+        self._rule_error_logged: dict[str, tuple[str, float]] = {}
 
     def list_rules(self) -> list[ScheduleRule]:
         with self._lock:
@@ -236,20 +239,24 @@ class SchedulerEngine:
         with self._lock:
             dirty = False
             for rule in self._rules:
-                if not rule.enabled or not rule.task_ids:
-                    continue
-                if rule.time_hhmm.strip() != current_hhmm:
-                    continue
-                if rule.frequency == "weekly" and current_weekday not in rule.normalized_weekdays():
-                    continue
-                if rule.last_triggered_key == current_key:
-                    continue
+                # 每條規則獨立處理：單一規則資料異常只記錄並略過，不影響排在其後的其他規則。
+                try:
+                    if not rule.enabled or not rule.task_ids:
+                        continue
+                    if not isinstance(rule.time_hhmm, str) or rule.time_hhmm.strip() != current_hhmm:
+                        continue
+                    if rule.frequency == "weekly" and current_weekday not in rule.normalized_weekdays():
+                        continue
+                    if rule.last_triggered_key == current_key:
+                        continue
 
-                rule.last_triggered_key = current_key
-                rule.last_triggered_at = now.strftime("%Y-%m-%d %H:%M:%S")
-                dirty = True
-                triggered.append(rule)
-                to_dispatch.append((rule, list(rule.task_ids)))
+                    rule.last_triggered_key = current_key
+                    rule.last_triggered_at = now.strftime("%Y-%m-%d %H:%M:%S")
+                    dirty = True
+                    triggered.append(rule)
+                    to_dispatch.append((rule, list(rule.task_ids)))
+                except Exception as exc:
+                    self._log_rule_error(rule, exc)
 
             if dirty:
                 self.storage.save_schedules(self._rules)
@@ -310,6 +317,16 @@ class SchedulerEngine:
                 except Exception as exc:
                     self._log_loop_error(exc)
             self._stop_event.wait(1.0)
+
+    def _log_rule_error(self, rule: ScheduleRule, exc: Exception) -> None:
+        """單一規則評估失敗時記錄（同一規則、同一錯誤限流），不中斷其他規則。"""
+        signature = f"{type(exc).__name__}:{exc}"
+        now = time.monotonic()
+        last_sig, last_at = self._rule_error_logged.get(rule.id, ("", 0.0))
+        if signature == last_sig and now - last_at < _ERROR_LOG_INTERVAL_SEC:
+            return
+        self._rule_error_logged[rule.id] = (signature, now)
+        logger.error("排程規則「%s」資料異常，已略過此規則（其他規則不受影響）：%s", rule.name, signature)
 
     def _log_loop_error(self, exc: Exception) -> None:
         """排程迴圈例外不可中斷迴圈，但必須留下紀錄（同類錯誤限流）。"""

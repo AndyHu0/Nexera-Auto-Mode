@@ -74,6 +74,65 @@ def _unique_corrupted_backup_path(path: Path) -> Path:
     return path.with_name(f"{path.name}.corrupted.{stamp}_{os.getpid()}")
 
 
+def quarantine_corrupted_file(path: Path, reason: str) -> None:
+    """將無法使用的設定檔另存為 `<name>.corrupted.<時間戳>` 備份（失敗時拋出，避免之後的寫入覆寫原檔）。"""
+    logger.warning("設定檔 %s 內容已毀損（%s），改用預設值並另存備份。", path.name, reason)
+    backup = _unique_corrupted_backup_path(path)
+    try:
+        os.replace(path, backup)
+    except OSError as exc:
+        logger.error("備份無效的 %s 失敗，為保護原檔不予覆寫：%s", path.name, exc)
+        raise
+    logger.warning("已將無效的 %s 另存為 %s", path.name, backup.name)
+
+
+def read_json_file(path: Path, default: Any, expected_type: type) -> Any:
+    """讀取 JSON 設定檔並驗證頂層型別。
+
+    - 檔案不存在或內容為空白：回傳 default。
+    - 內容無法解析、或頂層型別不是 expected_type：先備份為 `.corrupted.<時間戳>`，再回傳 default。
+    - 暫時性 I/O 錯誤（例如被其他程式鎖住）：重試後仍失敗則重拋，保留原檔，不以預設值覆寫。
+    """
+    path = Path(path)
+    if not path.exists():
+        return default
+    try:
+        text = _read_text_with_retry(path)
+    except FileNotFoundError:
+        return default
+    except UnicodeDecodeError as exc:
+        quarantine_corrupted_file(path, f"編碼無法解析：{exc}")
+        return default
+    except OSError as exc:
+        logger.error("讀取設定檔 %s 發生暫時性 I/O 錯誤（保留原檔，不靜默覆寫）：%s", path.name, exc)
+        raise
+
+    if not text.strip():
+        return default
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        quarantine_corrupted_file(path, f"JSON 解析失敗：{exc}")
+        return default
+    if not isinstance(parsed, expected_type):
+        quarantine_corrupted_file(path, f"頂層型別應為 {expected_type.__name__}，實際為 {type(parsed).__name__}")
+        return default
+    return parsed
+
+
+def _read_text_with_retry(path: Path) -> str:
+    last_exc: PermissionError | None = None
+    for attempt in range(_IO_RETRY_ATTEMPTS):
+        try:
+            return path.read_text(encoding="utf-8-sig")
+        except PermissionError as exc:
+            last_exc = exc
+            if attempt + 1 < _IO_RETRY_ATTEMPTS:
+                time.sleep(_IO_RETRY_BASE_DELAY_SEC * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
 class ConfigStorage:
     def __init__(self, config_dir: Path | str) -> None:
         self.config_dir = Path(config_dir)
@@ -83,41 +142,9 @@ class ConfigStorage:
         self.settings_path = self.config_dir / "settings.json"
         self._lock = threading.RLock()
 
-    def _read_text_with_retry(self, path: Path) -> str:
-        last_exc: PermissionError | None = None
-        for attempt in range(_IO_RETRY_ATTEMPTS):
-            try:
-                return path.read_text(encoding="utf-8-sig")
-            except PermissionError as exc:
-                last_exc = exc
-                if attempt + 1 < _IO_RETRY_ATTEMPTS:
-                    time.sleep(_IO_RETRY_BASE_DELAY_SEC * (attempt + 1))
-        assert last_exc is not None
-        raise last_exc
-
-    def _read_json(self, path: Path, default: Any) -> Any:
+    def _read_json(self, path: Path, default: Any, expected_type: type) -> Any:
         with self._lock:
-            if not path.exists():
-                return default
-            try:
-                text = self._read_text_with_retry(path)
-                if not text.strip():
-                    return default
-                return json.loads(text)
-            except FileNotFoundError:
-                return default
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                logger.warning("設定檔 %s 內容已毀損，改用預設值：%s", path.name, exc)
-                backup = _unique_corrupted_backup_path(path)
-                try:
-                    os.replace(path, backup)
-                    logger.warning("已將毀損的 %s 另存為 %s", path.name, backup.name)
-                except OSError as move_exc:
-                    logger.warning("備份毀損的 %s 失敗：%s", path.name, move_exc)
-                return default
-            except OSError as exc:
-                logger.error("讀取設定檔 %s 發生暫時性 I/O 錯誤（保留原檔，不靜默覆寫）：%s", path.name, exc)
-                raise
+            return read_json_file(path, default, expected_type)
 
     def _write_json_atomic(self, path: Path, payload: Any) -> None:
         serialized = json.dumps(payload, ensure_ascii=False, indent=2)
@@ -125,9 +152,7 @@ class ConfigStorage:
             write_text_atomic(path, serialized)
 
     def load_tasks(self) -> list[TaskConfig]:
-        raw = self._read_json(self.tasks_path, [])
-        if not isinstance(raw, list):
-            return []
+        raw = self._read_json(self.tasks_path, [], list)
         tasks: list[TaskConfig] = []
         for item in raw:
             if isinstance(item, dict):
@@ -138,9 +163,7 @@ class ConfigStorage:
         self._write_json_atomic(self.tasks_path, [t.to_dict() for t in tasks])
 
     def load_schedules(self) -> list[ScheduleRule]:
-        raw = self._read_json(self.schedules_path, [])
-        if not isinstance(raw, list):
-            return []
+        raw = self._read_json(self.schedules_path, [], list)
         rules: list[ScheduleRule] = []
         for item in raw:
             if isinstance(item, dict):
@@ -151,9 +174,7 @@ class ConfigStorage:
         self._write_json_atomic(self.schedules_path, [r.to_dict() for r in rules])
 
     def load_settings(self) -> AppSettings:
-        raw = self._read_json(self.settings_path, {})
-        if not isinstance(raw, dict):
-            return AppSettings()
+        raw = self._read_json(self.settings_path, {}, dict)
         return AppSettings.from_dict(raw)
 
     def save_settings(self, settings: AppSettings) -> None:
