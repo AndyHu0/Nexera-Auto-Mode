@@ -130,6 +130,8 @@ class BaseToolMonitor:
         if self._stall_reason is not None:
             code = exit_code if exit_code not in (None, 0) else -1
             return code, True, self._stall_reason
+        if self._completed_seen:
+            return 0, False, ""
         if timed_out:
             reason = (
                 f"超過總時長 Watchdog 上限（{task.timeout_minutes} 分鐘）"
@@ -140,8 +142,6 @@ class BaseToolMonitor:
         if self._fatal_reason is not None:
             code = exit_code if exit_code not in (None, 0) else 1
             return code, False, self._fatal_reason
-        if self._completed_seen:
-            return 0, False, ""
         return exit_code, False, ""
 
     def extra_post_kill_processes(self, task: TaskConfig) -> tuple[str, ...]:

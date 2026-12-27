@@ -211,8 +211,9 @@ def cleanup_residual_processes(
         return []
 
     my_pid = os.getpid()
-    killed: list[str] = []
-    matched_procs: list[psutil.Process] = []
+    terminated_entries: list[tuple[int, str]] = []
+    terminated_procs: list[psutil.Process] = []
+    fallback_images: dict[str, str] = {}
     for proc in psutil.process_iter(["pid", "name"]):
         try:
             pid = proc.info["pid"]
@@ -220,36 +221,50 @@ def cleanup_residual_processes(
             if pid == my_pid or not pname:
                 continue
             if pname.lower() in targets:
-                matched_procs.append(proc)
+                try:
+                    proc.terminate()
+                    terminated_procs.append(proc)
+                    terminated_entries.append((pid, pname))
+                except psutil.AccessDenied:
+                    fallback_images[pname.lower()] = pname
+                except psutil.NoSuchProcess:
+                    continue
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
 
-    for proc in matched_procs:
-        try:
-            pname = proc.name()
-            proc.terminate()
-            killed.append(f"{pname} (PID:{proc.pid})")
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-
-    if matched_procs:
-        _, alive = psutil.wait_procs(matched_procs, timeout=3.0)
+    if terminated_procs:
+        _, alive = psutil.wait_procs(terminated_procs, timeout=3.0)
         for proc in alive:
+            try:
+                pname = proc.name()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pname = ""
             try:
                 proc.kill()
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
-        if alive and os.name == "nt":
-            for img in target_list:
-                _fallback_taskkill_by_image(img)
-        if on_log and killed:
-            on_log(f"[Watchdog] 已清理殘留進程：{', '.join(killed)}", "system", LogLevel.SYSTEM)
+            if pname:
+                fallback_images[pname.lower()] = pname
+
+    taskkill_attempted: set[str] = set()
+    if fallback_images and os.name == "nt":
+        for low, img in fallback_images.items():
+            _fallback_taskkill_by_image(img)
+            taskkill_attempted.add(low)
 
     remaining = wait_processes_gone(targets, attempts=verify_attempts, interval=verify_interval)
     if remaining and os.name == "nt":
-        for _, pname in remaining:
-            _fallback_taskkill_by_image(pname)
-        remaining = wait_processes_gone(targets, attempts=2, interval=verify_interval)
+        untried = {pname.lower(): pname for _, pname in remaining if pname.lower() not in taskkill_attempted}
+        if untried:
+            for low, img in untried.items():
+                _fallback_taskkill_by_image(img)
+                taskkill_attempted.add(low)
+            remaining = wait_processes_gone(targets, attempts=2, interval=verify_interval)
+
+    remaining_pids = {pid for pid, _ in remaining}
+    cleaned = [f"{pname} (PID:{pid})" for pid, pname in terminated_entries if pid not in remaining_pids]
+    if on_log and cleaned:
+        on_log(f"[Watchdog] 已清理殘留進程：{', '.join(cleaned)}", "system", LogLevel.SYSTEM)
 
     if remaining and on_log:
         rem_str = ", ".join(f"{pname} (PID:{pid})" for pid, pname in remaining)
@@ -258,7 +273,7 @@ def cleanup_residual_processes(
             "system",
             LogLevel.WARNING,
         )
-    return killed
+    return cleaned
 
 
 class ProcessRunner:
@@ -300,9 +315,11 @@ class ProcessRunner:
         self._last_activity_at: float = 0.0
         self._complete_deadline: Optional[float] = None
         self._grace_terminated = False
+        self._termination_started = False
         self._finish_reason: str = ""
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self._monitor_lock = threading.Lock()
 
     @property
     def pid(self) -> Optional[int]:
@@ -319,6 +336,15 @@ class ProcessRunner:
             return None
         return self._injected_monitor if self._injected_monitor is not None else create_tool_monitor(self.task)
 
+    def _terminate_once(self, pid: int) -> bool:
+        """確保對同一個子進程樹只發起一次 terminate_process_tree，避免多執行緒併發重複終止。"""
+        with self._lock:
+            if self._termination_started or self._process_exited:
+                return False
+            self._termination_started = True
+        terminate_process_tree(pid)
+        return True
+
     def start(self) -> None:
         self._thread = threading.Thread(
             target=self._run,
@@ -332,48 +358,49 @@ class ProcessRunner:
         if source not in {"stdout", "file"}:
             return
         now = time.monotonic()
-        with self._lock:
-            self._last_activity_at = now
-            mon = self._active_mon
-            exited = self._process_exited
-            stopped = self._stop_requested
-        if mon is None or stopped:
-            return
-        try:
-            decision = mon.on_log_line(message, source, now)
-        except Exception as exc:
-            logger.warning("監控器 on_log_line 執行失敗：%s", exc)
-            return
+        post_log: Optional[tuple[str, LogLevel]] = None
+        kill_pid: Optional[int] = None
 
-        if decision.action == MonitorAction.COMPLETE:
-            grace = max(0.0, float(decision.grace_seconds))
-            should_log = False
+        with self._monitor_lock:
             with self._lock:
-                if self._complete_deadline is None:
-                    self._complete_deadline = now + grace
-                    should_log = True
-            if should_log:
-                self.on_log(
-                    f"[Monitor] {decision.reason}，等待工具自然收尾（最多 {grace:.0f} 秒）...",
-                    "system",
-                    LogLevel.SUCCESS,
+                self._last_activity_at = now
+                mon = self._active_mon
+                exited = self._process_exited
+                stopped = self._stop_requested
+            if mon is None or stopped:
+                return
+            try:
+                decision = mon.on_log_line(message, source, now)
+            except Exception as exc:
+                logger.warning("監控器 on_log_line 執行失敗：%s", exc)
+                return
+
+            if decision.action == MonitorAction.COMPLETE:
+                grace = max(0.0, float(decision.grace_seconds))
+                with self._lock:
+                    if self._complete_deadline is None:
+                        self._complete_deadline = now + grace
+                        post_log = (
+                            f"[Monitor] {decision.reason}，等待工具自然收尾（最多 {grace:.0f} 秒）...",
+                            LogLevel.SUCCESS,
+                        )
+            elif decision.action == MonitorAction.FATAL and not exited:
+                with self._lock:
+                    if self._stop_requested or self._process_exited:
+                        return
+                    if not self._finish_reason:
+                        self._finish_reason = decision.reason
+                    if self._proc is not None and self._proc.poll() is None:
+                        kill_pid = self._proc.pid
+                post_log = (
+                    f"[Monitor] 偵測到致命錯誤：{decision.reason}，立即中止進程樹！",
+                    LogLevel.ERROR,
                 )
-        elif decision.action == MonitorAction.FATAL and not exited:
-            pid: Optional[int] = None
-            with self._lock:
-                if self._stop_requested or self._process_exited:
-                    return
-                if not self._finish_reason:
-                    self._finish_reason = decision.reason
-                if self._proc is not None and self._proc.poll() is None:
-                    pid = self._proc.pid
-            self.on_log(
-                f"[Monitor] 偵測到致命錯誤：{decision.reason}，立即中止進程樹！",
-                "system",
-                LogLevel.ERROR,
-            )
-            if pid is not None:
-                terminate_process_tree(pid)
+
+        if post_log is not None:
+            self.on_log(post_log[0], "system", post_log[1])
+        if kill_pid is not None:
+            self._terminate_once(kill_pid)
 
     def _pump_stdout(self, stream) -> None:
         """獨立執行緒讀取子進程 stdout；EOF 即結束，不做忙迴圈，結束時必定關閉管道。"""
@@ -412,62 +439,59 @@ class ProcessRunner:
 
     def _monitor_loop(self, start_t: float) -> None:
         while not self._monitor_stop_event.wait(self.monitor_poll_interval):
-            with self._lock:
-                if self._stop_requested or self._process_exited:
-                    return
-                proc = self._proc
-                mon = self._active_mon
-                last_act = self._last_activity_at
-                complete_deadline = self._complete_deadline
-                grace_done = self._grace_terminated
-            if proc is None or proc.poll() is not None or mon is None:
-                return
+            kill_pid: Optional[int] = None
+            log_msg: Optional[tuple[str, LogLevel]] = None
 
-            now = time.monotonic()
-            if complete_deadline is not None:
-                if not grace_done and now >= complete_deadline:
-                    with self._lock:
-                        if self._stop_requested or self._process_exited or self._grace_terminated:
-                            return
-                        self._grace_terminated = True
-                        pid = proc.pid
-                    self.on_log(
-                        "[Monitor] 工具已完成任務但逾時未自動退出，主動收尾進程樹...",
-                        "system",
-                        LogLevel.SYSTEM,
-                    )
-                    terminate_process_tree(pid)
-                    return
-                continue
-
-            try:
-                decision = mon.on_tick(
-                    now=now,
-                    started_at=start_t,
-                    last_activity_at=last_act,
-                    task=self.task,
-                    stall_seconds_override=self.stall_seconds_override,
-                )
-            except Exception as exc:
-                logger.warning("監控器 on_tick 執行失敗：%s", exc)
-                continue
-
-            if decision.action == MonitorAction.STALL_TIMEOUT:
+            with self._monitor_lock:
                 with self._lock:
                     if self._stop_requested or self._process_exited:
                         return
-                    self._timed_out = True
-                    self._finish_reason = decision.reason
-                    pid = proc.pid
-                    tailer = self._tailer
-                self.on_log(
-                    f"[Watchdog] {decision.reason}，強制中止進程樹以防止排程卡死！",
-                    "system",
-                    LogLevel.ERROR,
-                )
-                terminate_process_tree(pid)
-                if tailer is not None:
-                    tailer.stop()
+                    proc = self._proc
+                    mon = self._active_mon
+                    last_act = self._last_activity_at
+                    complete_deadline = self._complete_deadline
+                    grace_done = self._grace_terminated
+                if proc is None or proc.poll() is not None or mon is None:
+                    return
+
+                now = time.monotonic()
+                if complete_deadline is not None:
+                    if not grace_done and now >= complete_deadline:
+                        with self._lock:
+                            if self._stop_requested or self._process_exited or self._grace_terminated:
+                                return
+                            self._grace_terminated = True
+                            kill_pid = proc.pid
+                        log_msg = ("[Monitor] 工具已完成任務但逾時未自動退出，主動收尾進程樹...", LogLevel.SYSTEM)
+                else:
+                    try:
+                        decision = mon.on_tick(
+                            now=now,
+                            started_at=start_t,
+                            last_activity_at=last_act,
+                            task=self.task,
+                            stall_seconds_override=self.stall_seconds_override,
+                        )
+                    except Exception as exc:
+                        logger.warning("監控器 on_tick 執行失敗：%s", exc)
+                        continue
+
+                    if decision.action == MonitorAction.STALL_TIMEOUT:
+                        with self._lock:
+                            if self._stop_requested or self._process_exited or self._complete_deadline is not None:
+                                return
+                            self._timed_out = True
+                            self._finish_reason = decision.reason
+                            kill_pid = proc.pid
+                        log_msg = (
+                            f"[Watchdog] {decision.reason}，強制中止進程樹以防止排程卡死！",
+                            LogLevel.ERROR,
+                        )
+
+            if log_msg is not None:
+                self.on_log(log_msg[0], "system", log_msg[1])
+            if kill_pid is not None:
+                self._terminate_once(kill_pid)
                 return
 
     def join(self, timeout: Optional[float] = None) -> bool:
@@ -487,7 +511,7 @@ class ProcessRunner:
         self._monitor_stop_event.set()
         if pid is not None:
             self.on_log(f"正在強制中止進程樹 (PID: {pid})...", "system", LogLevel.SYSTEM)
-            terminate_process_tree(pid)
+            self._terminate_once(pid)
         if tailer is not None:
             tailer.stop()
 
@@ -502,6 +526,9 @@ class ProcessRunner:
         with self._lock:
             if self._stop_requested or self._process_exited:
                 return
+            # 已收到任務完成訊號並處於收尾寬限期時，交由 _monitor_loop 處理收尾，避免誤判 TIMEOUT
+            if self._complete_deadline is not None:
+                return
             if self._proc is None or self._proc.poll() is not None:
                 return
             self._timed_out = True
@@ -512,7 +539,7 @@ class ProcessRunner:
             "system",
             LogLevel.ERROR,
         )
-        terminate_process_tree(pid)
+        self._terminate_once(pid)
         if tailer is not None:
             tailer.stop()
 
@@ -733,12 +760,13 @@ class ProcessRunner:
         final_timed_out = self._timed_out
         if mon is not None:
             try:
-                final_exit_code, final_timed_out, resolved_reason = mon.resolve_final_outcome(
-                    exit_code=exit_code,
-                    stopped_by_user=self._stop_requested,
-                    timed_out=self._timed_out,
-                    task=self.task,
-                )
+                with self._monitor_lock:
+                    final_exit_code, final_timed_out, resolved_reason = mon.resolve_final_outcome(
+                        exit_code=exit_code,
+                        stopped_by_user=self._stop_requested,
+                        timed_out=self._timed_out,
+                        task=self.task,
+                    )
                 with self._lock:
                     if resolved_reason:
                         self._finish_reason = resolved_reason
