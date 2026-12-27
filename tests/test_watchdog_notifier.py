@@ -192,6 +192,111 @@ class TestWatchdogCooldownAndNotifier(unittest.TestCase):
                 mock_clean.assert_called_once()
                 self.assertIn("StarRail.exe", mock_clean.call_args.args[0])
 
+    def test_notifier_includes_custom_reason_in_payload(self) -> None:
+        task = TaskConfig(name="絕區零", game="絕區零", timeout_minutes=40)
+        notifier = Notifier(
+            AppSettings(
+                discord_webhook_url="https://discord.com/api/webhooks/1/abc",
+                telegram_bot_token="123:abc",
+                telegram_chat_id="456",
+                notify_on_failure=True,
+            )
+        )
+
+        dc_calls: list[tuple] = []
+        tg_calls: list[tuple] = []
+
+        def _fake_dc(url, title, description, color=0):
+            dc_calls.append((title, description))
+            return True, "ok"
+
+        def _fake_tg(token, chat_id, text):
+            tg_calls.append((text,))
+            return True, "ok"
+
+        with patch("src.core.notifier.send_discord_webhook", side_effect=_fake_dc), patch(
+            "src.core.notifier.send_telegram_message", side_effect=_fake_tg
+        ):
+            notifier.notify_task_result_async(
+                task, TaskStatus.FAILED, 1, 12.0, reason="OneDragon 找不到有效的帳號實例"
+            )
+            notifier.notify_task_result_async(
+                task, TaskStatus.TIMEOUT, -1, 600.0, reason="任務連續 10 分鐘無新日誌輸出（疑似卡死）"
+            )
+            notifier.notify_task_result_async(task, TaskStatus.TIMEOUT, -1, 2400.0)
+            self.assertTrue(_wait_until(lambda: len(dc_calls) == 3 and len(tg_calls) == 3, timeout=4.0))
+
+        dc_descs = [desc for _t, desc in dc_calls]
+        tg_texts = [t[0] for t in tg_calls]
+        self.assertTrue(any("原因：OneDragon 找不到有效的帳號實例" in d for d in dc_descs))
+        self.assertTrue(any("原因：任務連續 10 分鐘無新日誌輸出（疑似卡死）" in d for d in dc_descs))
+        self.assertTrue(any("觸發 40 分鐘 Watchdog 上限" in d for d in dc_descs))
+        self.assertTrue(any("原因：OneDragon 找不到有效的帳號實例" in t for t in tg_texts))
+        self.assertTrue(any("原因：任務連續 10 分鐘無新日誌輸出（疑似卡死）" in t for t in tg_texts))
+
+    def test_fatal_or_stall_advances_queue_without_retry_and_notifies_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            runs_file = tmp_path / "runs.txt"
+            s1 = tmp_path / "fatal_zzz.py"
+            s2 = tmp_path / "ok_next.py"
+            s1.write_text(
+                f"import time\nopen({str(runs_file)!r}, 'a').write('T1\\n')\n"
+                "print('未找到有效的实例', flush=True)\ntime.sleep(30)\n",
+                encoding="utf-8",
+            )
+            s2.write_text(
+                f"open({str(runs_file)!r}, 'a').write('T2\\n')\nprint('OK', flush=True)\n",
+                encoding="utf-8",
+            )
+
+            mgr = TaskManager(
+                ConfigStorage(tmp_path / "config"),
+                AppSettings(serialize_execution=True, cooldown_seconds=0),
+                project_root=tmp_path,
+            )
+            t1 = mgr.add_task(
+                TaskConfig(
+                    name="ZZZ 致命",
+                    game="絕區零",
+                    tool_type="python",
+                    executable_path=str(s1),
+                    python_interpreter=sys.executable,
+                    catalog_id="zzz_onedragon",
+                )
+            )
+            t2 = mgr.add_task(
+                TaskConfig(
+                    name="下一個任務",
+                    game="測試",
+                    tool_type="python",
+                    executable_path=str(s2),
+                    python_interpreter=sys.executable,
+                )
+            )
+
+            notified: list[tuple[str, TaskStatus, str]] = []
+
+            def _capture_notify(task, status, exit_code, elapsed, reason=""):
+                notified.append((task.id, status, reason))
+
+            with patch.object(mgr.notifier, "notify_task_result_async", side_effect=_capture_notify):
+                mgr.enqueue_tasks([t1.id, t2.id], reason="不重試佇列驗證")
+                self.assertTrue(
+                    _wait_until(
+                        lambda: mgr.get_status(t1.id) == TaskStatus.FAILED
+                        and mgr.get_status(t2.id) == TaskStatus.SUCCESS,
+                        timeout=10.0,
+                    )
+                )
+
+            # t1 只執行一次（方案 B 不自動重試），緊接著執行 t2
+            self.assertEqual(runs_file.read_text(encoding="utf-8").splitlines(), ["T1", "T2"])
+            t1_notifies = [n for n in notified if n[0] == t1.id]
+            self.assertEqual(len(t1_notifies), 1)
+            self.assertEqual(t1_notifies[0][1], TaskStatus.FAILED)
+            self.assertIn("找不到有效的帳號實例", t1_notifies[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()

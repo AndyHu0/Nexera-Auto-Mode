@@ -661,8 +661,12 @@ class TaskManager:
         cooldown_cancel: Optional[threading.Event] = None
         next_preview_id: Optional[str] = None
 
+        finish_reason = ""
+
         with self._lock:
-            self._runners.pop(task_id, None)
+            runner = self._runners.pop(task_id, None)
+            if runner is not None:
+                finish_reason = runner.finish_reason
             self._run_started_at.pop(task_id, None)
             task = self._tasks.get(task_id)
             if task is not None:
@@ -679,12 +683,14 @@ class TaskManager:
             else:
                 final_status = TaskStatus.FAILED
             self._set_status_locked(task_id, final_status)
+            reason_suffix = f"，原因：{finish_reason}" if finish_reason else ""
             logger.info(
-                "任務「%s」結束：%s（退出碼 %s，耗時 %.0f 秒）",
+                "任務「%s」結束：%s（退出碼 %s，耗時 %.0f 秒%s）",
                 task.name if task is not None else task_id,
                 final_status.label,
                 exit_code,
                 elapsed_seconds,
+                reason_suffix,
             )
 
             # 若沒有執行中的任務且佇列尚有等待項目，依設定進行跨遊戲冷卻後再啟動下一個
@@ -708,7 +714,13 @@ class TaskManager:
                     self._dispatch_next_from_queue_locked()
 
         if notify_task is not None:
-            self.notifier.notify_task_result_async(notify_task, final_status, exit_code, elapsed_seconds)
+            self.notifier.notify_task_result_async(
+                notify_task,
+                final_status,
+                exit_code,
+                elapsed_seconds,
+                reason=finish_reason,
+            )
 
         if should_cooldown and cooldown_cancel is not None:
             def _after_cooldown(

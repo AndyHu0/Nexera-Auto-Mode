@@ -165,6 +165,7 @@ class Notifier:
         status: TaskStatus,
         exit_code: Optional[int],
         elapsed_seconds: float,
+        reason: str = "",
     ) -> None:
         if not self.should_notify(status):
             return
@@ -178,10 +179,16 @@ class Notifier:
         mode = task.active_mode()
         mode_line = f"模式：{mode.label}\n" if mode else ""
         code_line = f"退出碼：{exit_code}\n" if exit_code is not None else ""
-        timeout_hint = f"（觸發 {task.timeout_minutes} 分鐘 Watchdog 上限）\n" if status == TaskStatus.TIMEOUT else ""
+        cleaned_reason = (reason or "").strip()
+        if cleaned_reason:
+            reason_line = f"原因：{cleaned_reason}\n"
+        elif status == TaskStatus.TIMEOUT:
+            reason_line = f"（觸發 {task.timeout_minutes} 分鐘 Watchdog 上限）\n"
+        else:
+            reason_line = ""
         description = (
             f"狀態：{status.label}\n"
-            f"{timeout_hint}"
+            f"{reason_line}"
             f"{mode_line}"
             f"{code_line}"
             f"耗時：{format_duration(elapsed_seconds)}"
