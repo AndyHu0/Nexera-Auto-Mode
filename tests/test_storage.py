@@ -152,6 +152,12 @@ class TestConfigStorage(unittest.TestCase):
             self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
             self.assertEqual(target.read_text(encoding="utf-8"), '{"ok": true}')
 
+    def test_stall_timeout_minutes_roundtrip_and_clamping(self) -> None:
+        self.assertEqual(TaskConfig.from_dict({"name": "A", "stall_timeout_minutes": 15}).stall_timeout_minutes, 15)
+        self.assertEqual(TaskConfig.from_dict({"name": "B", "stall_timeout_minutes": -5}).stall_timeout_minutes, 0)
+        self.assertEqual(TaskConfig.from_dict({"name": "C", "stall_timeout_minutes": 999}).stall_timeout_minutes, 180)
+        self.assertEqual(TaskConfig.from_dict({"name": "D", "stall_timeout_minutes": "bad"}).stall_timeout_minutes, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

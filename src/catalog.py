@@ -26,6 +26,7 @@ class CatalogTool:
     default_mode: str
     notes: str
     default_post_kill_processes: str = ""
+    default_stall_timeout_minutes: int = 10
 
 
 CATALOG_TOOLS: tuple[CatalogTool, ...] = (
@@ -49,6 +50,11 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
         ),
         default_mode="直接跑一條龍",
         notes="首次安裝建議先切換至「開啟設定介面」完成遊戲路徑與一條龍清單設定。",
+        default_post_kill_processes=(
+            "BetterGI.exe, YuanShen.exe, GenshinImpact.exe, "
+            "Genshin Impact Cloud.exe, Genshin Impact Cloud Game.exe"
+        ),
+        default_stall_timeout_minutes=10,
     ),
     CatalogTool(
         id="march7th",
@@ -79,6 +85,7 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
         default_mode="完整一條龍 (CLI)",
         notes="首次使用請先切換為「開啟圖形介面」完成初始確認與設定，之後即可用 CLI 模式自動連跑。",
         default_post_kill_processes="StarRail.exe, March7th Assistant.exe, March7th Launcher.exe",
+        default_stall_timeout_minutes=10,
     ),
     CatalogTool(
         id="maa",
@@ -99,6 +106,7 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
         ),
         default_mode="啟動 MAA 主程式",
         notes="更新版本時會自動保留 config 與 data 資料夾，不遺失既有模擬器與排班設定。",
+        default_stall_timeout_minutes=10,
     ),
     CatalogTool(
         id="maa_end",
@@ -113,13 +121,16 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
         preserve_paths=("config", "data"),
         run_as_admin=True,
         log_watch_pattern="debug/*.log",
-        default_arguments="--autostart",
+        default_arguments="--autostart --quit-after-run",
         launch_modes=(
+            LaunchMode(label="自動啟動日常並退出 (CLI)", arguments="--autostart --quit-after-run"),
             LaunchMode(label="自動啟動日常 (--autostart)", arguments="--autostart"),
             LaunchMode(label="開啟主介面", arguments=""),
         ),
-        default_mode="自動啟動日常 (--autostart)",
-        notes="首次使用建議先切換為「開啟主介面」設定遊戲路徑與日常流程，之後即可用 --autostart 自動執行。",
+        default_mode="自動啟動日常並退出 (CLI)",
+        notes="首次使用建議先切換為「開啟主介面」設定遊戲路徑與日常流程，之後即可用 --autostart --quit-after-run 無人值守執行。",
+        default_post_kill_processes="MaaEnd.exe, MFAAvalonia.exe, Endfield.exe",
+        default_stall_timeout_minutes=10,
     ),
     CatalogTool(
         id="ok_endfield",
@@ -143,13 +154,16 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
         exe_candidates=("ok-ef.exe", "ok-end-field.exe", "*end*field*.exe", "*ok*.exe"),
         preserve_paths=("config", "configs"),
         run_as_admin=True,
-        log_watch_pattern="logs/*.log",
-        default_arguments="",
+        log_watch_pattern="logs/*.log;data/apps/ok-end-field/working/logs/*.log",
+        default_arguments="-t 1 -e",
         launch_modes=(
-            LaunchMode(label="啟動 ok-end-field", arguments=""),
+            LaunchMode(label="自動日常並退出 (-t 1 -e)", arguments="-t 1 -e"),
+            LaunchMode(label="開啟設定介面", arguments=""),
         ),
-        default_mode="啟動 ok-end-field",
-        notes="與 ok-ww / ok-nte 同屬 ok-script 生態，支援畫面識別操作。",
+        default_mode="自動日常並退出 (-t 1 -e)",
+        notes="與 ok-ww / ok-nte 同屬 ok-script 生態，支援 -t 1 -e 執行日常後自動退出；首次使用請先切換「開啟設定介面」。",
+        default_post_kill_processes="ok-ef.exe, ok-end-field.exe, Endfield.exe",
+        default_stall_timeout_minutes=10,
     ),
     CatalogTool(
         id="zzz_onedragon",
@@ -184,6 +198,7 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
         default_mode="直接跑一條龍並關閉遊戲 (CLI)",
         notes="預設以 -o -c 直接執行一條龍並於完成後自動關閉遊戲與退出；首次使用請點「開啟頁面設定」完成初始配置。",
         default_post_kill_processes="ZenlessZoneZero.exe, OneDragon-RuntimeLauncher.exe, OneDragon-Launcher.exe",
+        default_stall_timeout_minutes=10,
     ),
     CatalogTool(
         id="ok_ww",
@@ -203,7 +218,7 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
         exe_candidates=("ok-ww.exe", "ok-ww.cmd", "ok-ww.bat"),
         preserve_paths=("data/config", "config", "configs"),
         run_as_admin=True,
-        log_watch_pattern="logs/*.log",
+        log_watch_pattern="logs/*.log;data/apps/ok-ww/working/logs/*.log",
         default_arguments="-t DailyTask -e",
         launch_modes=(
             LaunchMode(label="自動日常並退出 (CLI)", arguments="-t DailyTask -e"),
@@ -211,7 +226,9 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
             LaunchMode(label="開啟設定介面", arguments=""),
         ),
         default_mode="自動日常並退出 (CLI)",
-        notes="已直連內嵌 Python 執行 main.py，支援 -t DailyTask -e 跑完自動退出與完整日誌擷取；首次使用請先切換「開啟設定介面」。",
+        notes="已支援直連內嵌 Python 或 ok-ww.exe 啟動，預設 -t DailyTask -e 跑完自動退出；首次使用請先切換「開啟設定介面」。",
+        default_post_kill_processes="ok-ww.exe, Client-Win64-Shipping.exe",
+        default_stall_timeout_minutes=10,
     ),
     CatalogTool(
         id="ok_nte",
@@ -235,7 +252,7 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
         exe_candidates=("ok-nte.exe", "ok-nte.cmd", "ok-nte.bat", "*nte*.exe", "*nte*.cmd"),
         preserve_paths=("data/config", "config", "configs"),
         run_as_admin=True,
-        log_watch_pattern="logs/*.log",
+        log_watch_pattern="logs/*.log;data/apps/ok-nte/working/logs/*.log",
         default_arguments="-t 1 -e",
         launch_modes=(
             LaunchMode(label="自動日常並退出 (-t 1 -e)", arguments="-t 1 -e"),
@@ -243,6 +260,8 @@ CATALOG_TOOLS: tuple[CatalogTool, ...] = (
         ),
         default_mode="自動日常並退出 (-t 1 -e)",
         notes="基於 ok-script 框架，支援 -t 1 -e 執行首項日常任務後自動退出；首次使用請先切換「開啟設定介面」。",
+        default_post_kill_processes="ok-nte.exe",
+        default_stall_timeout_minutes=10,
     ),
 )
 

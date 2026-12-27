@@ -720,5 +720,214 @@ class TestIntegrityHelpers(unittest.TestCase):
                 http_allowed.redirect_request(req, None, 302, "Found", {}, bad_target)
 
 
+class TestCatalogPresetsAndMigration(unittest.TestCase):
+    def test_catalog_and_presets_enhanced_defaults(self) -> None:
+        from src.presets import TOOL_PRESETS
+
+        for tool in CATALOG_TOOLS:
+            self.assertEqual(tool.default_stall_timeout_minutes, 10, msg=tool.id)
+
+        bgi = CATALOG_BY_ID["bettergi"]
+        self.assertEqual(bgi.default_arguments, "--startOneDragon")
+        self.assertIn("BetterGI.exe", bgi.default_post_kill_processes)
+        self.assertIn("YuanShen.exe", bgi.default_post_kill_processes)
+        self.assertIn("GenshinImpact.exe", bgi.default_post_kill_processes)
+
+        maa_end = CATALOG_BY_ID["maa_end"]
+        self.assertEqual(maa_end.default_arguments, "--autostart --quit-after-run")
+        self.assertIn("Endfield.exe", maa_end.default_post_kill_processes)
+        self.assertTrue(any(m.arguments == "--autostart --quit-after-run" for m in maa_end.launch_modes))
+
+        ok_ww = CATALOG_BY_ID["ok_ww"]
+        self.assertEqual(ok_ww.log_watch_pattern, "logs/*.log;data/apps/ok-ww/working/logs/*.log")
+        self.assertIn("Client-Win64-Shipping.exe", ok_ww.default_post_kill_processes)
+
+        ok_nte = CATALOG_BY_ID["ok_nte"]
+        self.assertEqual(ok_nte.log_watch_pattern, "logs/*.log;data/apps/ok-nte/working/logs/*.log")
+        self.assertIn("ok-nte.exe", ok_nte.default_post_kill_processes)
+
+        ok_ef = CATALOG_BY_ID["ok_endfield"]
+        self.assertEqual(ok_ef.default_arguments, "-t 1 -e")
+        self.assertEqual(ok_ef.log_watch_pattern, "logs/*.log;data/apps/ok-end-field/working/logs/*.log")
+        self.assertIn("Endfield.exe", ok_ef.default_post_kill_processes)
+
+        presets_by_label = {p.label: p for p in TOOL_PRESETS}
+        maa_end_preset = next(p for p in TOOL_PRESETS if "MaaEnd" in p.label)
+        self.assertEqual(maa_end_preset.arguments, "--autostart --quit-after-run")
+        self.assertEqual(maa_end_preset.stall_timeout_minutes, 10)
+        self.assertIn("Endfield.exe", maa_end_preset.post_kill_processes)
+
+        ok_ww_preset = next(p for p in TOOL_PRESETS if "ok-ww" in p.label)
+        self.assertEqual(ok_ww_preset.arguments, "-t DailyTask -e")
+        self.assertEqual(ok_ww_preset.log_watch_pattern, "logs/*.log;data/apps/ok-ww/working/logs/*.log")
+        self.assertIn("Client-Win64-Shipping.exe", ok_ww_preset.post_kill_processes)
+        self.assertEqual(ok_ww_preset.stall_timeout_minutes, 10)
+        self.assertIn("自訂工具 / 腳本（空白範本）", presets_by_label)
+
+    def test_legacy_catalog_migration_for_all_tools_and_preserves_explicit_user_clears(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "hub"
+            root.mkdir()
+            storage = ConfigStorage(root / "config")
+            # 模擬升級前的舊版 tasks.json（不含 stall_timeout_minutes 鍵）
+            legacy_payload = [
+                {
+                    "id": "legacy_bgi",
+                    "name": "BetterGI",
+                    "game": "原神",
+                    "tool_type": "exe",
+                    "executable_path": "tools/bettergi/BetterGI.exe",
+                    "arguments": "--startOneDragon",
+                    "working_dir": "tools/bettergi",
+                    "run_as_admin": True,
+                    "log_watch_pattern": "log/better-genshin-impact*.log",
+                    "post_kill_processes": "",
+                    "catalog_id": "bettergi",
+                    "launch_modes": [
+                        {"label": "直接跑一條龍", "arguments": "--startOneDragon", "executable_override": ""},
+                        {"label": "開啟設定介面", "arguments": "", "executable_override": ""},
+                    ],
+                    "selected_mode": "直接跑一條龍",
+                },
+                {
+                    "id": "legacy_maa_end",
+                    "name": "MaaEnd",
+                    "game": "明日方舟：終末地",
+                    "tool_type": "exe",
+                    "executable_path": "tools/maa_end/MaaEnd.exe",
+                    "arguments": "--autostart",
+                    "working_dir": "tools/maa_end",
+                    "run_as_admin": True,
+                    "log_watch_pattern": "debug/*.log",
+                    "post_kill_processes": "",
+                    "catalog_id": "maa_end",
+                    "launch_modes": [
+                        {"label": "自動啟動日常 (--autostart)", "arguments": "--autostart", "executable_override": ""},
+                        {"label": "開啟主介面", "arguments": "", "executable_override": ""},
+                    ],
+                    "selected_mode": "自動啟動日常 (--autostart)",
+                },
+                {
+                    "id": "legacy_ok_ww",
+                    "name": "ok-ww",
+                    "game": "鳴潮",
+                    "tool_type": "exe",
+                    "executable_path": "tools/ok_ww/ok-ww.exe",
+                    "arguments": "-t DailyTask -e",
+                    "working_dir": "tools/ok_ww",
+                    "run_as_admin": True,
+                    "log_watch_pattern": "logs/*.log",
+                    "post_kill_processes": "",
+                    "catalog_id": "ok_ww",
+                    "launch_modes": [
+                        {"label": "自動日常並退出 (CLI)", "arguments": "-t DailyTask -e", "executable_override": ""},
+                        {"label": "開啟設定介面", "arguments": "", "executable_override": ""},
+                    ],
+                    "selected_mode": "自動日常並退出 (CLI)",
+                },
+                {
+                    "id": "legacy_ok_ef",
+                    "name": "ok-end-field",
+                    "game": "明日方舟：終末地",
+                    "tool_type": "exe",
+                    "executable_path": "tools/ok_endfield/ok-ef.exe",
+                    "arguments": "",
+                    "working_dir": "tools/ok_endfield",
+                    "run_as_admin": True,
+                    "log_watch_pattern": "logs/*.log",
+                    "post_kill_processes": "",
+                    "catalog_id": "ok_endfield",
+                    "launch_modes": [
+                        {"label": "啟動 ok-end-field", "arguments": "", "executable_override": ""},
+                    ],
+                    "selected_mode": "啟動 ok-end-field",
+                },
+            ]
+            storage.tasks_path.write_text(json.dumps(legacy_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            mgr = TaskManager(storage, AppSettings(), project_root=root)
+
+            bgi = mgr.get_task("legacy_bgi")
+            assert bgi is not None
+            self.assertIn("YuanShen.exe", bgi.post_kill_processes)
+            self.assertEqual(bgi.stall_timeout_minutes, 10)
+
+            maa_end = mgr.get_task("legacy_maa_end")
+            assert maa_end is not None
+            self.assertEqual(maa_end.resolved_arguments(), "--autostart --quit-after-run")
+            self.assertIn("Endfield.exe", maa_end.post_kill_processes)
+            self.assertEqual(maa_end.stall_timeout_minutes, 10)
+
+            ok_ww = mgr.get_task("legacy_ok_ww")
+            assert ok_ww is not None
+            self.assertEqual(ok_ww.log_watch_pattern, "logs/*.log;data/apps/ok-ww/working/logs/*.log")
+            self.assertIn("Client-Win64-Shipping.exe", ok_ww.post_kill_processes)
+            self.assertEqual(ok_ww.stall_timeout_minutes, 10)
+
+            ok_ef = mgr.get_task("legacy_ok_ef")
+            assert ok_ef is not None
+            self.assertEqual(ok_ef.resolved_arguments(), "-t 1 -e")
+            self.assertEqual(ok_ef.log_watch_pattern, "logs/*.log;data/apps/ok-end-field/working/logs/*.log")
+            self.assertIn("Endfield.exe", ok_ef.post_kill_processes)
+            self.assertEqual(ok_ef.stall_timeout_minutes, 10)
+
+            # 使用者刻意清空 post_kill_processes 與將 stall_timeout_minutes 設為 0 後，重啟絕不可被填回
+            bgi.post_kill_processes = ""
+            bgi.stall_timeout_minutes = 0
+            mgr.update_task(bgi)
+
+            mgr2 = TaskManager(storage, AppSettings(), project_root=root)
+            reloaded_bgi = mgr2.get_task("legacy_bgi")
+            assert reloaded_bgi is not None
+            self.assertEqual(reloaded_bgi.post_kill_processes, "")
+            self.assertEqual(reloaded_bgi.stall_timeout_minutes, 0)
+
+    def test_upsert_catalog_task_preserves_user_timeout_stall_and_empty_post_kill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "hub"
+            root.mkdir()
+            storage = ConfigStorage(root / "config")
+            mgr = TaskManager(storage, AppSettings(), project_root=root)
+
+            existing = mgr.add_task(
+                TaskConfig(
+                    name="BetterGI",
+                    game="原神",
+                    tool_type="exe",
+                    executable_path="tools/bettergi/BetterGI.exe",
+                    arguments="--startOneDragon",
+                    working_dir="tools/bettergi",
+                    timeout_minutes=60,
+                    stall_timeout_minutes=0,
+                    post_kill_processes="",
+                    catalog_id="bettergi",
+                )
+            )
+
+            bgi_tool = CATALOG_BY_ID["bettergi"]
+            updated = mgr.upsert_catalog_task(
+                TaskConfig(
+                    name=bgi_tool.name,
+                    game=bgi_tool.game,
+                    tool_type="exe",
+                    executable_path="tools/bettergi/BetterGI.exe",
+                    arguments=bgi_tool.default_arguments,
+                    working_dir="tools/bettergi",
+                    timeout_minutes=40,
+                    stall_timeout_minutes=bgi_tool.default_stall_timeout_minutes,
+                    post_kill_processes=bgi_tool.default_post_kill_processes,
+                    catalog_id="bettergi",
+                    launch_modes=[m.to_dict() for m in bgi_tool.launch_modes],
+                    selected_mode=bgi_tool.default_mode,
+                )
+            )
+            self.assertEqual(updated.id, existing.id)
+            self.assertEqual(updated.timeout_minutes, 60)
+            self.assertEqual(updated.stall_timeout_minutes, 0)
+            self.assertEqual(updated.post_kill_processes, "")
+
+
 if __name__ == "__main__":
     unittest.main()
