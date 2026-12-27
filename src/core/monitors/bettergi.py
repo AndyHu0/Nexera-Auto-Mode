@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import os
 from typing import Callable, Optional
-
-import psutil
 
 from src.core.monitors.base import BaseToolMonitor, LogCallback, MonitorAction, MonitorDecision
 from src.models import LogLevel, TaskConfig
@@ -16,17 +13,9 @@ _DEFAULT_ERR_STALL_SECONDS = 300.0
 
 
 def _default_find_bettergi() -> list[tuple[int, str]]:
-    my_pid = os.getpid()
-    found: list[tuple[int, str]] = []
-    for proc in psutil.process_iter(["pid", "name"]):
-        try:
-            pid = proc.info["pid"]
-            pname = (proc.info["name"] or "").strip()
-            if pid != my_pid and pname.lower() == _BETTERGI_PROCESS_NAME.lower():
-                found.append((pid, pname))
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    return found
+    from src.core.process_runner import find_pids_by_names
+
+    return find_pids_by_names({_BETTERGI_PROCESS_NAME})
 
 
 def _default_cleanup_bettergi(on_log: LogCallback) -> list[str]:
