@@ -31,6 +31,7 @@ class _FakeRunner:
         self.task = task
         self.on_finish = on_finish
         self.pid = None
+        self.finish_reason = ""
         _FakeRunner.instances.append(self)
 
     def start(self) -> None:

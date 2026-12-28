@@ -111,23 +111,40 @@ class LogTailer:
         self._offset: int = 0
         self._pending_bytes: bytes = b""
         self._initial_files: dict[str, int] = {}
+        self._file_offsets: dict[str, int] = {}
+
+    def _iter_glob_patterns(self) -> list[str]:
+        patterns: list[str] = []
+        for raw_part in re.split(r"[;\r\n]+", self.pattern):
+            part = raw_part.strip()
+            if not part:
+                continue
+            pat = Path(part)
+            if pat.is_absolute():
+                patterns.append(str(pat))
+            elif self.base_dir:
+                patterns.append(str(Path(self.base_dir) / part))
+            else:
+                patterns.append(part)
+        return patterns
 
     def _resolve_glob_pattern(self) -> str:
-        pat = Path(self.pattern)
-        if pat.is_absolute():
-            return str(pat)
-        if self.base_dir:
-            return str(Path(self.base_dir) / self.pattern)
-        return self.pattern
+        patterns = self._iter_glob_patterns()
+        return patterns[0] if patterns else ""
 
     def _find_latest_file(self) -> Optional[Path]:
-        full_pattern = self._resolve_glob_pattern()
-        matches = glob.glob(full_pattern, recursive=True)
+        seen: set[str] = set()
         files: list[tuple[float, Path]] = []
-        for match in matches:
-            p = Path(match)
-            if p.is_file():
+        for full_pattern in self._iter_glob_patterns():
+            for match in glob.glob(full_pattern, recursive=True):
+                p = Path(match)
+                if not p.is_file():
+                    continue
                 try:
+                    key = str(p.resolve())
+                    if key in seen:
+                        continue
+                    seen.add(key)
                     files.append((p.stat().st_mtime, p))
                 except OSError:
                     continue
@@ -137,12 +154,15 @@ class LogTailer:
         return files[-1][1]
 
     def _snapshot_existing_files(self) -> None:
-        full_pattern = self._resolve_glob_pattern()
-        for match in glob.glob(full_pattern, recursive=True):
-            p = Path(match)
-            if p.is_file():
+        for full_pattern in self._iter_glob_patterns():
+            for match in glob.glob(full_pattern, recursive=True):
+                p = Path(match)
+                if not p.is_file():
+                    continue
                 try:
-                    self._initial_files[str(p.resolve())] = p.stat().st_size
+                    resolved_key = str(p.resolve())
+                    if resolved_key not in self._initial_files:
+                        self._initial_files[resolved_key] = p.stat().st_size
                 except OSError:
                     continue
         latest = self._find_latest_file()
@@ -151,9 +171,10 @@ class LogTailer:
             self._offset = self._initial_files.get(str(latest.resolve()), 0)
 
     def start(self) -> None:
-        if not self.pattern:
+        if not self._iter_glob_patterns():
             return
         self._pending_bytes = b""
+        self._file_offsets = {}
         self._snapshot_existing_files()
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._run_loop, name="LogTailer", daemon=True)
@@ -234,10 +255,12 @@ class LogTailer:
             if self._current_file is not None:
                 self._drain_file(self._current_file, drain_all=True)
                 self._flush_pending()
+                self._file_offsets[str(self._current_file.resolve())] = self._offset
             resolved_key = str(latest.resolve())
             self._current_file = latest
-            # 若是啟動後新建立的日誌檔，從頭讀取；若是既有檔案，從基準偏移繼續讀
-            self._offset = self._initial_files.get(resolved_key, 0)
+            # 讀過的檔案從上次位置續讀（多路徑日誌會來回切換）；
+            # 否則新建立的日誌檔從頭讀取，既有檔案從基準偏移讀
+            self._offset = self._file_offsets.get(resolved_key, self._initial_files.get(resolved_key, 0))
 
         self._drain_file(self._current_file, drain_all=False)
 

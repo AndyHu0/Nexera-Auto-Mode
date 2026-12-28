@@ -110,6 +110,40 @@ class TestLogTailer(unittest.TestCase):
             tailer._read_new_lines()
             self.assertEqual(captured, ["OLD_FINAL_LINE", "NEW_FIRST_LINE"])
 
+    def test_multi_pattern_semicolon_tracks_newest_across_dirs_without_duplicates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dir_a = base / "logs"
+            dir_b = base / "data" / "apps" / "ok-ww" / "working" / "logs"
+            dir_a.mkdir(parents=True)
+            dir_b.mkdir(parents=True)
+
+            log_a = dir_a / "old.log"
+            log_a.write_text("seed_a\n", encoding="utf-8")
+
+            captured: list[str] = []
+            # 刻意加入空白片段與重疊 pattern（logs/*.log 與 logs/old*.log）
+            tailer = LogTailer(
+                base_dir=str(base),
+                pattern="logs/*.log; ; data/apps/ok-ww/working/logs/*.log; logs/old*.log",
+                on_line=captured.append,
+                poll_interval=0.1,
+            )
+            tailer.start()
+            try:
+                with open(log_a, "a", encoding="utf-8") as fp:
+                    fp.write("LINE_FROM_A\n")
+                self.assertTrue(_wait_until(lambda: captured == ["LINE_FROM_A"]))
+
+                time.sleep(0.05)
+                log_b = dir_b / "ok-script.log"
+                log_b.write_text("LINE_FROM_B\n", encoding="utf-8")
+                self.assertTrue(_wait_until(lambda: "LINE_FROM_B" in captured))
+                self.assertEqual(captured.count("LINE_FROM_A"), 1)
+                self.assertEqual(captured.count("LINE_FROM_B"), 1)
+            finally:
+                tailer.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

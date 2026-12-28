@@ -507,5 +507,20 @@ class TestFeedbackLayout(unittest.TestCase):
                 raise
 
 
+class TestTaskMetaFormatting(unittest.TestCase):
+    def test_format_meta_text_shows_stall_timeout_only_when_enabled(self) -> None:
+        from src.ui.components.task_detail_panel import TaskDetailPanel
+
+        t_on = TaskConfig(name="BGI", game="原神", timeout_minutes=40, stall_timeout_minutes=10)
+        text_on = TaskDetailPanel.format_meta_text(t_on)
+        self.assertIn("超時上限 40 分鐘", text_on)
+        self.assertIn("靜默防卡死 10 分鐘", text_on)
+
+        t_off = TaskConfig(name="Custom", game="其他", timeout_minutes=40, stall_timeout_minutes=0)
+        text_off = TaskDetailPanel.format_meta_text(t_off)
+        self.assertIn("超時上限 40 分鐘", text_off)
+        self.assertNotIn("靜默防卡死", text_off)
+
+
 if __name__ == "__main__":
     unittest.main()

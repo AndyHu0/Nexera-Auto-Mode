@@ -217,6 +217,17 @@ class TaskDialog(ctk.CTkToplevel):
         self.timeout_entry.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(8, 14), pady=8)
         row += 1
 
+        # 日誌靜默防卡死超時
+        self._add_label(form, row, "靜默超時 (分鐘)")
+        self.stall_timeout_entry = ctk.CTkEntry(
+            form,
+            placeholder_text="預設 0（填 0 停用；建議 10 分鐘防卡死）",
+            font=(theme.MONO_FONT_FAMILY, 12),
+        )
+        self.stall_timeout_entry.insert(0, "0")
+        self.stall_timeout_entry.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(8, 14), pady=8)
+        row += 1
+
         # 結束後關閉程式
         self._add_label(form, row, "結束後關閉程式")
         self.post_kill_entry = ctk.CTkEntry(
@@ -293,6 +304,8 @@ class TaskDialog(ctk.CTkToplevel):
         self.log_pattern_entry.insert(0, task.log_watch_pattern)
         self.timeout_entry.delete(0, "end")
         self.timeout_entry.insert(0, str(task.timeout_minutes))
+        self.stall_timeout_entry.delete(0, "end")
+        self.stall_timeout_entry.insert(0, str(task.stall_timeout_minutes))
         self.post_kill_entry.insert(0, task.post_kill_processes)
         self.admin_var.set(task.run_as_admin)
         if task.notes:
@@ -314,6 +327,11 @@ class TaskDialog(ctk.CTkToplevel):
         self.log_pattern_entry.delete(0, "end")
         if preset.log_watch_pattern:
             self.log_pattern_entry.insert(0, preset.log_watch_pattern)
+        self.stall_timeout_entry.delete(0, "end")
+        self.stall_timeout_entry.insert(0, str(preset.stall_timeout_minutes))
+        self.post_kill_entry.delete(0, "end")
+        if preset.post_kill_processes:
+            self.post_kill_entry.insert(0, preset.post_kill_processes)
         self.admin_var.set(preset.run_as_admin)
         self.notes_box.delete("1.0", "end")
         if preset.notes:
@@ -397,6 +415,14 @@ class TaskDialog(ctk.CTkToplevel):
             messagebox.showwarning("格式錯誤", "Watchdog 超時上限請輸入 0～720 的整數分鐘數。", parent=self)
             return
 
+        try:
+            stall_min = int(self.stall_timeout_entry.get().strip() or "0")
+            if not (0 <= stall_min <= 180):
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning("格式錯誤", "日誌靜默超時請輸入 0～180 的整數分鐘數。", parent=self)
+            return
+
         tool_type = _TOOL_LABEL_TO_KEY.get(self.type_var.get(), "exe")
         edited_args = self.args_entry.get().strip()
         existing = self.existing_task
@@ -427,6 +453,7 @@ class TaskDialog(ctk.CTkToplevel):
             run_as_admin=bool(self.admin_var.get()),
             log_watch_pattern=self.log_pattern_entry.get().strip(),
             timeout_minutes=timeout_min,
+            stall_timeout_minutes=stall_min,
             post_kill_processes=self.post_kill_entry.get().strip(),
             notes=self.notes_box.get("1.0", "end").strip(),
             catalog_id=catalog_id,

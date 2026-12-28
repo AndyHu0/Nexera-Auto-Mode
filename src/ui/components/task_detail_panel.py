@@ -439,6 +439,8 @@ class TaskDetailPanel(ctk.CTkFrame):
             parts.append("管理員權限")
         wd = f"超時上限 {task.timeout_minutes} 分鐘" if task.timeout_minutes > 0 else "不限時"
         parts.append(wd)
+        if task.stall_timeout_minutes > 0:
+            parts.append(f"靜默防卡死 {task.stall_timeout_minutes} 分鐘")
         if task.last_run_at:
             code = last_exit_code if last_exit_code is not None else task.last_exit_code
             code_note = f"（退出碼 {code}）" if code is not None else ""

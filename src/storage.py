@@ -191,13 +191,12 @@ class ConfigStorage:
         with self._lock:
             write_text_atomic(path, serialized)
 
-    def load_tasks(self) -> list[TaskConfig]:
+    def load_raw_task_dicts(self) -> list[dict[str, Any]]:
         raw = self._load_json_guarded(self.tasks_path, [], list)
-        tasks: list[TaskConfig] = []
-        for item in raw:
-            if isinstance(item, dict):
-                tasks.append(TaskConfig.from_dict(item))
-        return tasks
+        return [item for item in raw if isinstance(item, dict)]
+
+    def load_tasks(self) -> list[TaskConfig]:
+        return [TaskConfig.from_dict(item) for item in self.load_raw_task_dicts()]
 
     def save_tasks(self, tasks: list[TaskConfig]) -> None:
         self._write_json_atomic(self.tasks_path, [t.to_dict() for t in tasks])
