@@ -66,33 +66,67 @@ class TaskManager:
         self._active_cooldown_cancel: Optional[threading.Event] = None
         self.event_queue: queue.Queue[UIEvent] = queue.Queue()
 
-        for task in self.storage.load_tasks():
+        raw_task_dicts = self.storage.load_raw_task_dicts()
+        legacy_missing_stall_ids: set[str] = set()
+        for raw_item in raw_task_dicts:
+            task = TaskConfig.from_dict(raw_item)
             self._register_task_locked(task)
-        self._migrate_legacy_catalog_tasks_locked()
+            if "stall_timeout_minutes" not in raw_item:
+                legacy_missing_stall_ids.add(task.id)
+        self._migrate_legacy_catalog_tasks_locked(legacy_missing_stall_ids)
 
-    def _migrate_legacy_catalog_tasks_locked(self) -> None:
-        """自動升級舊版無 CLI 自動執行參數的內建目錄任務（例如舊版絕區零 OneDragon）。"""
+    def _migrate_legacy_catalog_tasks_locked(self, legacy_missing_stall_ids: Optional[set[str]] = None) -> None:
+        """一次性無損升級舊版內建目錄任務設定，絕不覆寫使用者已自訂或刻意清空的欄位。"""
+        missing_stall = legacy_missing_stall_ids or set()
         changed = False
         for tid in self._task_order:
             task = self._tasks.get(tid)
-            if task is None or task.catalog_id != "zzz_onedragon":
+            if task is None or not task.catalog_id:
                 continue
             tool = CATALOG_BY_ID.get(task.catalog_id)
             if tool is None:
                 continue
-            modes = task.get_modes()
-            has_cli_mode = any(m.arguments.strip() for m in modes)
-            if not has_cli_mode and not task.arguments.strip():
-                task.arguments = tool.default_arguments
-                task.launch_modes = [m.to_dict() for m in tool.launch_modes]
-                task.selected_mode = tool.default_mode
-                changed = True
-            if task.log_watch_pattern.strip() == ".log/*.log":
+
+            is_legacy_record = tid in missing_stall
+            upgraded_cli = False
+
+            if task.catalog_id in {"zzz_onedragon", "ok_endfield"}:
+                modes = task.get_modes()
+                has_cli_mode = any(m.arguments.strip() for m in modes)
+                if not has_cli_mode and not task.arguments.strip():
+                    task.arguments = tool.default_arguments
+                    task.launch_modes = [m.to_dict() for m in tool.launch_modes]
+                    task.selected_mode = tool.default_mode
+                    upgraded_cli = True
+                    changed = True
+
+            if task.catalog_id == "zzz_onedragon" and task.log_watch_pattern.strip() == ".log/*.log":
                 task.log_watch_pattern = tool.log_watch_pattern
                 changed = True
-            if not task.post_kill_processes.strip() and tool.default_post_kill_processes:
+
+            if task.catalog_id in {"ok_ww", "ok_nte", "ok_endfield"} and task.log_watch_pattern.strip() == "logs/*.log":
+                task.log_watch_pattern = tool.log_watch_pattern
+                changed = True
+
+            if task.catalog_id == "maa_end":
+                modes = task.get_modes()
+                has_quit_mode = any("--quit-after-run" in m.arguments for m in modes)
+                if task.arguments.strip() == "--autostart" and not has_quit_mode:
+                    task.arguments = tool.default_arguments
+                    new_mode_dict = tool.launch_modes[0].to_dict()
+                    task.launch_modes = [new_mode_dict, *task.launch_modes]
+                    if task.selected_mode == "自動啟動日常 (--autostart)":
+                        task.selected_mode = tool.default_mode
+                    changed = True
+
+            if is_legacy_record and tool.default_stall_timeout_minutes > 0:
+                task.stall_timeout_minutes = tool.default_stall_timeout_minutes
+                changed = True
+
+            if (is_legacy_record or upgraded_cli) and not task.post_kill_processes.strip() and tool.default_post_kill_processes:
                 task.post_kill_processes = tool.default_post_kill_processes
                 changed = True
+
         if changed:
             self._persist_tasks_locked()
 
@@ -194,8 +228,9 @@ class TaskManager:
                 task.last_run_at = existing.last_run_at
                 task.last_exit_code = existing.last_exit_code
                 task.created_at = existing.created_at
-                if existing.post_kill_processes.strip():
-                    task.post_kill_processes = existing.post_kill_processes
+                task.timeout_minutes = existing.timeout_minutes
+                task.stall_timeout_minutes = existing.stall_timeout_minutes
+                task.post_kill_processes = existing.post_kill_processes
                 if existing.selected_mode and any(
                     m.get("label") == existing.selected_mode for m in task.launch_modes
                 ):
@@ -400,15 +435,31 @@ class TaskManager:
             return True, f"已啟動「{task.name}」。"
 
     def enqueue_tasks(self, task_ids: list[str], reason: str = "排程") -> int:
-        """依序將多個任務排入執行（第一個可直接啟動，其餘依序排隊）。"""
+        """批次啟動多個任務（排程觸發與「全部執行」共用，行為與手動啟動一致地受 serialize_execution 控制）。
+
+        - 開啟防衝突排隊：第一個可直接啟動，其餘依序排入佇列，沿用冷卻與先進先出順序。
+        - 關閉防衝突排隊：每個任務各自立即啟動（與 start_task 手動啟動相同），不進入佇列。
+        """
         enqueued = 0
         with self._lock:
+            serialize = self.settings.serialize_execution
             for tid in task_ids:
                 task = self._tasks.get(tid)
                 if task is None:
                     continue
                 current = self._statuses.get(tid, TaskStatus.IDLE)
                 if current in {TaskStatus.RUNNING, TaskStatus.STOPPING, TaskStatus.QUEUED}:
+                    continue
+
+                if not serialize:
+                    self._append_log_locked(
+                        tid,
+                        f"由「{reason}」觸發啟動（已關閉防衝突排隊，與其他任務並行）。",
+                        source="system",
+                        level=LogLevel.SYSTEM,
+                    )
+                    self._launch_now_locked(task)
+                    enqueued += 1
                     continue
 
                 if enqueued == 0 and not self._must_queue_locked():
@@ -626,8 +677,12 @@ class TaskManager:
         cooldown_cancel: Optional[threading.Event] = None
         next_preview_id: Optional[str] = None
 
+        finish_reason = ""
+
         with self._lock:
-            self._runners.pop(task_id, None)
+            runner = self._runners.pop(task_id, None)
+            if runner is not None:
+                finish_reason = runner.finish_reason
             self._run_started_at.pop(task_id, None)
             task = self._tasks.get(task_id)
             if task is not None:
@@ -644,12 +699,14 @@ class TaskManager:
             else:
                 final_status = TaskStatus.FAILED
             self._set_status_locked(task_id, final_status)
+            reason_suffix = f"，原因：{finish_reason}" if finish_reason else ""
             logger.info(
-                "任務「%s」結束：%s（退出碼 %s，耗時 %.0f 秒）",
+                "任務「%s」結束：%s（退出碼 %s，耗時 %.0f 秒%s）",
                 task.name if task is not None else task_id,
                 final_status.label,
                 exit_code,
                 elapsed_seconds,
+                reason_suffix,
             )
 
             # 若沒有執行中的任務且佇列尚有等待項目，依設定進行跨遊戲冷卻後再啟動下一個
@@ -673,7 +730,13 @@ class TaskManager:
                     self._dispatch_next_from_queue_locked()
 
         if notify_task is not None:
-            self.notifier.notify_task_result_async(notify_task, final_status, exit_code, elapsed_seconds)
+            self.notifier.notify_task_result_async(
+                notify_task,
+                final_status,
+                exit_code,
+                elapsed_seconds,
+                reason=finish_reason,
+            )
 
         if should_cooldown and cooldown_cancel is not None:
             def _after_cooldown(

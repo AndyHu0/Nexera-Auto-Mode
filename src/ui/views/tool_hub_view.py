@@ -20,6 +20,7 @@ from src.core.tool_installer import (
     is_newer_version,
 )
 from src.ui import icons, theme
+from src.ui.ui_dispatch import post_to_ui, run_if_alive
 from src.utils.win_admin import open_in_explorer
 
 
@@ -27,8 +28,8 @@ class _CatalogToolMixin:
     """開源工具項目共用的狀態刷新、版本查詢、下載與本機收納邏輯。"""
 
     def _safe_ui(self, fn: Callable[[], None]) -> None:
-        if self.winfo_exists():
-            self.after(0, fn)
+        """可於背景執行緒呼叫：回呼排入主執行緒佇列，於主執行緒再檢查元件是否仍存在。"""
+        post_to_ui(lambda: run_if_alive(self, fn))
 
     def _set_progress(self, value: float) -> None:
         bar = getattr(self, "progress_bar", None)

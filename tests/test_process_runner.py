@@ -274,5 +274,408 @@ class TestRunnerRobustness(unittest.TestCase):
             self.assertFalse(psutil.pid_exists(pid) and psutil.Process(pid).is_running())
 
 
+class TestProcessRunnerMonitorIntegration(unittest.TestCase):
+    def test_stall_timeout_kills_silent_process_and_sets_finish_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "silent.py"
+            script.write_text("import time\nprint('STARTED', flush=True)\ntime.sleep(30)\n", encoding="utf-8")
+            task = TaskConfig(
+                name="靜默測試",
+                game="測試",
+                tool_type="python",
+                executable_path=str(script),
+                python_interpreter=sys.executable,
+                timeout_minutes=10,
+                stall_timeout_minutes=1,
+            )
+            finished: list = []
+            logs: list[str] = []
+            runner = ProcessRunner(
+                task=task,
+                on_log=lambda msg, _src, _lvl: logs.append(msg),
+                on_finish=lambda code, stopped, timed_out, elapsed: finished.append((code, stopped, timed_out, elapsed)),
+                stall_seconds_override=0.5,
+                monitor_poll_interval=0.1,
+            )
+            runner.start()
+            self.assertTrue(_wait_until(lambda: len(finished) == 1, timeout=6.0))
+            code, stopped, timed_out, _elapsed = finished[0]
+            self.assertFalse(stopped)
+            self.assertTrue(timed_out)
+            self.assertNotEqual(code, 0)
+            self.assertIn("靜默", runner.finish_reason)
+
+    def test_active_log_output_resets_stall_timer_until_normal_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "active.py"
+            script.write_text(
+                "import time\n"
+                "for i in range(4):\n"
+                "    print(f'STEP {i}', flush=True)\n"
+                "    time.sleep(0.25)\n",
+                encoding="utf-8",
+            )
+            task = TaskConfig(
+                name="持續輸出",
+                game="測試",
+                tool_type="python",
+                executable_path=str(script),
+                python_interpreter=sys.executable,
+                timeout_minutes=10,
+                stall_timeout_minutes=1,
+            )
+            finished: list = []
+            runner = ProcessRunner(
+                task=task,
+                on_log=lambda *_a: None,
+                on_finish=lambda code, stopped, timed_out, elapsed: finished.append((code, stopped, timed_out, elapsed)),
+                stall_seconds_override=0.65,
+                monitor_poll_interval=0.1,
+            )
+            runner.start()
+            self.assertTrue(_wait_until(lambda: len(finished) == 1, timeout=6.0))
+            code, stopped, timed_out, _elapsed = finished[0]
+            self.assertEqual(code, 0)
+            self.assertFalse(stopped)
+            self.assertFalse(timed_out)
+            self.assertEqual(runner.finish_reason, "")
+
+    def test_fatal_log_line_immediately_terminates_and_marks_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "fatal.py"
+            script.write_text("import time\nprint('未找到有效的实例', flush=True)\ntime.sleep(30)\n", encoding="utf-8")
+            task = TaskConfig(
+                name="絕區零致命測試",
+                game="絕區零",
+                tool_type="python",
+                executable_path=str(script),
+                python_interpreter=sys.executable,
+                catalog_id="zzz_onedragon",
+                timeout_minutes=10,
+                stall_timeout_minutes=10,
+            )
+            finished: list = []
+            runner = ProcessRunner(
+                task=task,
+                on_log=lambda *_a: None,
+                on_finish=lambda code, stopped, timed_out, elapsed: finished.append((code, stopped, timed_out, elapsed)),
+                monitor_poll_interval=0.1,
+            )
+            t0 = time.monotonic()
+            runner.start()
+            self.assertTrue(_wait_until(lambda: len(finished) == 1, timeout=6.0))
+            self.assertLess(time.monotonic() - t0, 5.0)
+            code, stopped, timed_out, _elapsed = finished[0]
+            self.assertFalse(stopped)
+            self.assertFalse(timed_out)
+            self.assertNotEqual(code, 0)
+            self.assertIn("找不到有效的帳號實例", runner.finish_reason)
+
+    def test_completion_marker_grace_timeout_forces_clean_exit_as_success(self) -> None:
+        from src.core.monitors import OkwwMonitor
+
+        class _FastGraceOkww(OkwwMonitor):
+            default_completion_grace_seconds = 0.4
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "hang_after_done.py"
+            script.write_text(
+                "import time\nprint('Daily Task Completed', flush=True)\ntime.sleep(30)\n",
+                encoding="utf-8",
+            )
+            task = TaskConfig(
+                name="ok-ww 寬限測試",
+                game="鳴潮",
+                tool_type="python",
+                executable_path=str(script),
+                python_interpreter=sys.executable,
+                catalog_id="ok_ww",
+                timeout_minutes=10,
+                stall_timeout_minutes=10,
+            )
+            finished: list = []
+            runner = ProcessRunner(
+                task=task,
+                on_log=lambda *_a: None,
+                on_finish=lambda code, stopped, timed_out, elapsed: finished.append((code, stopped, timed_out, elapsed)),
+                monitor=_FastGraceOkww(),
+                monitor_poll_interval=0.1,
+            )
+            t0 = time.monotonic()
+            runner.start()
+            self.assertTrue(_wait_until(lambda: len(finished) == 1, timeout=6.0))
+            self.assertLess(time.monotonic() - t0, 5.0)
+            code, stopped, timed_out, _elapsed = finished[0]
+            self.assertEqual(code, 0)
+            self.assertFalse(stopped)
+            self.assertFalse(timed_out)
+
+    def test_skip_post_kill_disables_monitor_precheck_stall_and_fatal(self) -> None:
+        from src.core.monitors import BaseToolMonitor
+
+        class _StrictMonitor(BaseToolMonitor):
+            def __init__(self) -> None:
+                super().__init__()
+                self.precheck_called = False
+
+            def pre_start_check(self, task, cwd, on_log):
+                self.precheck_called = True
+                return "不應該在 GUI 模式被呼叫"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "gui_sim.py"
+            script.write_text(
+                "import time\nprint('未找到有效的实例', flush=True)\ntime.sleep(0.5)\nprint('GUI_EXIT', flush=True)\n",
+                encoding="utf-8",
+            )
+            task = TaskConfig(
+                name="GUI 設定模式",
+                game="絕區零",
+                tool_type="python",
+                executable_path=str(script),
+                python_interpreter=sys.executable,
+                catalog_id="zzz_onedragon",
+                stall_timeout_minutes=1,
+            )
+            strict_mon = _StrictMonitor()
+            finished: list = []
+            runner = ProcessRunner(
+                task=task,
+                on_log=lambda *_a: None,
+                on_finish=lambda code, stopped, timed_out, elapsed: finished.append((code, stopped, timed_out, elapsed)),
+                skip_post_kill=True,
+                stall_seconds_override=0.15,
+                monitor_poll_interval=0.05,
+                monitor=strict_mon,
+            )
+            runner.start()
+            self.assertTrue(_wait_until(lambda: len(finished) == 1, timeout=6.0))
+            self.assertFalse(strict_mon.precheck_called)
+            code, stopped, timed_out, _elapsed = finished[0]
+            self.assertEqual(code, 0)
+            self.assertFalse(stopped)
+            self.assertFalse(timed_out)
+
+    def test_monitor_callback_exception_is_isolated_and_cleanup_verifies_exit(self) -> None:
+        from src.core.monitors import BaseToolMonitor
+        from src.core.process_runner import cleanup_residual_processes
+
+        class _BrokenMonitor(BaseToolMonitor):
+            def on_log_line(self, line, source, now):
+                raise RuntimeError("boom in on_log_line")
+
+            def on_tick(self, now, started_at, last_activity_at, task, stall_seconds_override=None):
+                raise RuntimeError("boom in on_tick")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "ok.py"
+            script.write_text("import time\nprint('HELLO', flush=True)\ntime.sleep(0.25)\n", encoding="utf-8")
+            task = TaskConfig(
+                name="異常隔離測試",
+                game="測試",
+                tool_type="python",
+                executable_path=str(script),
+                python_interpreter=sys.executable,
+            )
+            finished: list = []
+            runner = ProcessRunner(
+                task=task,
+                on_log=lambda *_a: None,
+                on_finish=lambda code, stopped, timed_out, elapsed: finished.append((code, stopped, timed_out, elapsed)),
+                monitor=_BrokenMonitor(),
+                monitor_poll_interval=0.05,
+            )
+            runner.start()
+            self.assertTrue(_wait_until(lambda: len(finished) == 1, timeout=6.0))
+            self.assertEqual(finished[0][0], 0)
+
+        # cleanup_residual_processes 退出復核：模擬殘留時發出警告但不拋錯
+        logs: list[tuple[str, object]] = []
+        with patch("src.core.process_runner.psutil.process_iter", return_value=[]), patch(
+            "src.core.process_runner.wait_processes_gone",
+            return_value=[(4321, "StubGame.exe")],
+        ):
+            cleanup_residual_processes(
+                "StubGame.exe",
+                on_log=lambda m, _s, lvl: logs.append((m, lvl)),
+                verify_attempts=2,
+                verify_interval=0.01,
+            )
+        self.assertTrue(any("StubGame.exe" in m and lvl == LogLevel.WARNING for m, lvl in logs))
+
+    def test_total_watchdog_during_completion_grace_preserves_success(self) -> None:
+        from src.core.monitors import OkwwMonitor
+
+        class _GraceOkww(OkwwMonitor):
+            default_completion_grace_seconds = 2.0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "done_then_flush.py"
+            script.write_text(
+                "import time\nprint('Daily Task Completed', flush=True)\ntime.sleep(0.7)\n",
+                encoding="utf-8",
+            )
+            task = TaskConfig(
+                name="寬限期總超時測試",
+                game="鳴潮",
+                tool_type="python",
+                executable_path=str(script),
+                python_interpreter=sys.executable,
+                catalog_id="ok_ww",
+                timeout_minutes=1,
+            )
+            finished: list = []
+            runner = ProcessRunner(
+                task=task,
+                on_log=lambda *_a: None,
+                on_finish=lambda code, stopped, timed_out, elapsed: finished.append((code, stopped, timed_out, elapsed)),
+                timeout_seconds_override=0.35,
+                monitor=_GraceOkww(),
+                monitor_poll_interval=0.05,
+            )
+            runner.start()
+            self.assertTrue(_wait_until(lambda: len(finished) == 1, timeout=6.0))
+            code, stopped, timed_out, _elapsed = finished[0]
+            self.assertEqual(code, 0)
+            self.assertFalse(stopped)
+            self.assertFalse(timed_out)
+
+    def test_monitor_lock_serializes_concurrent_log_and_tick_without_race(self) -> None:
+        import threading
+        from src.core.monitors import BetterGIMonitor, OkwwMonitor
+
+        # 1. 驗證 OkwwMonitor 在透過 ProcessRunner._handle_log 併發呼叫時具 _monitor_lock 序列化保護
+        task_okww = TaskConfig(name="okww_race", game="鳴潮", catalog_id="ok_ww")
+        runner = ProcessRunner(
+            task=task_okww,
+            on_log=lambda *_a: None,
+            on_finish=lambda *_a: None,
+            monitor=OkwwMonitor(),
+        )
+        self.assertTrue(hasattr(runner, "_monitor_lock"))
+
+        # 2. BetterGIMonitor 併發收到 [ERR] 與後續恢復行時，不可出現 TypeError 警告
+        task_bgi = TaskConfig(name="bgi_race", game="原神", catalog_id="bettergi", stall_timeout_minutes=10)
+        bgi_runner = ProcessRunner(
+            task=task_bgi,
+            on_log=lambda *_a: None,
+            on_finish=lambda *_a: None,
+            monitor=BetterGIMonitor(err_stall_seconds=0.01),
+        )
+        bgi_runner._active_mon = bgi_runner._resolve_active_monitor()
+
+        errors: list[Exception] = []
+
+        def _spam(line: str) -> None:
+            try:
+                for _ in range(50):
+                    bgi_runner._handle_log(line, "file", None)
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch("src.core.process_runner.logger.warning") as mock_warn:
+            t1 = threading.Thread(target=_spam, args=("[ERR] transient",))
+            t2 = threading.Thread(target=_spam, args=("[INF] normal progress",))
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+            self.assertEqual(errors, [])
+            mock_warn.assert_not_called()
+
+    def test_cleanup_residual_processes_skips_contradictory_log_and_redundant_taskkill(self) -> None:
+        from unittest.mock import MagicMock
+        from src.core.process_runner import cleanup_residual_processes
+
+        # 情境 A: 進程被成功終止且復核確認消失 → 只印已清理、不印警告
+        proc_ok = MagicMock()
+        proc_ok.info = {"pid": 1111, "name": "GameA.exe"}
+        proc_ok.pid = 1111
+        proc_ok.name.return_value = "GameA.exe"
+        logs_a: list[tuple[str, object]] = []
+        with patch("src.core.process_runner.psutil.process_iter", return_value=[proc_ok]), patch(
+            "src.core.process_runner.psutil.wait_procs", return_value=([proc_ok], [])
+        ), patch("src.core.process_runner.wait_processes_gone", return_value=[]):
+            cleanup_residual_processes(
+                "GameA.exe, GameB.exe",
+                on_log=lambda m, _s, lvl: logs_a.append((m, lvl)),
+                verify_attempts=2,
+                verify_interval=0.01,
+            )
+        self.assertTrue(any("已清理殘留進程" in m and "GameA.exe" in m for m, _ in logs_a))
+        self.assertFalse(any(lvl == LogLevel.WARNING for _, lvl in logs_a))
+
+        # 情境 B: GameA.exe terminate 未報錯但未死（alive），GameB.exe 不存在 → 不得把 GameA.exe 誤報為已清理，
+        # 且 Windows 備援 taskkill 只針對實際存活的 GameA.exe 執行一次（絕不對 GameB.exe 執行或重複執行）
+        proc_stubborn = MagicMock()
+        proc_stubborn.info = {"pid": 2222, "name": "GameA.exe"}
+        proc_stubborn.pid = 2222
+        proc_stubborn.name.return_value = "GameA.exe"
+        logs_b: list[tuple[str, object]] = []
+        with patch("src.core.process_runner.psutil.process_iter", return_value=[proc_stubborn]), patch(
+            "src.core.process_runner.psutil.wait_procs", return_value=([], [proc_stubborn])
+        ), patch("src.core.process_runner.os.name", "nt"), patch(
+            "src.core.process_runner._fallback_taskkill_by_image"
+        ) as mock_tk, patch("src.core.process_runner.wait_processes_gone", return_value=[(2222, "GameA.exe")]):
+            cleanup_residual_processes(
+                "GameA.exe, GameB.exe",
+                on_log=lambda m, _s, lvl: logs_b.append((m, lvl)),
+                verify_attempts=2,
+                verify_interval=0.01,
+            )
+        self.assertFalse(any("已清理殘留進程" in m for m, _ in logs_b))
+        self.assertTrue(any("GameA.exe" in m and lvl == LogLevel.WARNING for m, lvl in logs_b))
+        self.assertEqual([c.args[0] for c in mock_tk.call_args_list], ["GameA.exe"])
+
+    def test_fatal_and_stall_terminate_process_tree_only_once_and_single_tailer_stop(self) -> None:
+        from src.core.log_tailer import LogTailer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "app.log").write_text("seed\n", encoding="utf-8")
+            script = tmp_path / "stall.py"
+            script.write_text("import time\nprint('UP', flush=True)\ntime.sleep(30)\n", encoding="utf-8")
+            task = TaskConfig(
+                name="單次收尾測試",
+                game="測試",
+                tool_type="python",
+                executable_path=str(script),
+                python_interpreter=sys.executable,
+                log_watch_pattern="app.log",
+                stall_timeout_minutes=1,
+            )
+            finished: list = []
+            real_term = __import__("src.core.process_runner", fromlist=["terminate_process_tree"]).terminate_process_tree
+            real_tailer_stop = LogTailer.stop
+            term_calls: list[int] = []
+            stop_calls: list[int] = []
+
+            def _wrapped_term(pid: int, timeout: float = 3.0) -> None:
+                term_calls.append(pid)
+                real_term(pid, timeout=timeout)
+
+            def _wrapped_stop(self_tailer) -> None:
+                stop_calls.append(1)
+                real_tailer_stop(self_tailer)
+
+            with patch("src.core.process_runner.terminate_process_tree", side_effect=_wrapped_term), patch.object(
+                LogTailer, "stop", _wrapped_stop
+            ):
+                runner = ProcessRunner(
+                    task=task,
+                    on_log=lambda *_a: None,
+                    on_finish=lambda code, stopped, timed_out, elapsed: finished.append(
+                        (code, stopped, timed_out, elapsed)
+                    ),
+                    stall_seconds_override=0.35,
+                    monitor_poll_interval=0.05,
+                )
+                runner.start()
+                self.assertTrue(_wait_until(lambda: len(finished) == 1, timeout=6.0))
+
+            self.assertEqual(len(term_calls), 1)
+            self.assertEqual(len(stop_calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

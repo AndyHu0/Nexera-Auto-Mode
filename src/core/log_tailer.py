@@ -25,14 +25,52 @@ _SUCCESS_RE = re.compile(
 )
 
 
+# 繁體（Big5 / cp950）與簡體（GBK / GB18030）各自常見、且彼此不同形的字，用來判斷中文日誌的實際編碼。
+# 注意：GB18030 幾乎能解碼所有 Big5 位元組，因此「能否解碼」無法區分兩者，必須以字形命中數決定。
+_TRAD_MARKERS = frozenset(
+    "這們說來時為與對後會過還經發開關進應請錯誤處務設檔網戲載視數據啟動執點體機單獲從將個車門題實見無萬號區頭錄問間讀寫決況內條運種態話聽雲認離專續導線紅藍讓總龍亂華義組兩價"
+    "顯檢測遊戲資訊產載還沒關閉確認預設儲存紀錄聯繫鍵盤視"
+)
+_SIMP_MARKERS = frozenset(
+    "这们说来时为与对后会过还经发开关进应请错误处务设档网戏载视数据启动执点体机单获从将个车门题实见无万号区头录问间读写决况内条运种态话听云认离专续导线红蓝让总龙乱华义组两价"
+    "显检测游戏资讯产载还没关闭确认预设储存记录联系键盘标视"
+)
+
+
+def _count_markers(text: str, markers: frozenset[str]) -> int:
+    return sum(1 for ch in text if ch in markers)
+
+
 def decode_bytes(raw: bytes) -> str:
-    """以常見 Windows/中文工具編碼順序解碼位元組。"""
-    for enc in ("utf-8", "gb18030", "cp950"):
+    """解碼一行日誌位元組：UTF-8 優先；中文位元組則在 Big5 與 GBK/GB18030 之間依字形命中數擇優。
+
+    - UTF-8 嚴格解碼成功即採用（多位元組序列在 Big5/GBK 中極少能完整通過）。
+    - 其餘情況同時嘗試 cp950（Big5）與 gb18030（GBK 超集）：
+      Big5 文字的繁體特徵字多於簡體特徵字時採用 cp950，否則採用 gb18030（沿用舊版 GBK 行為）。
+    - 任何候選都無法嚴格解碼時，以 UTF-8 替換字元保底，不拋出例外。
+    """
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+
+    candidates: dict[str, str] = {}
+    for enc in ("cp950", "gb18030"):
         try:
-            return raw.decode(enc)
+            candidates[enc] = raw.decode(enc)
         except UnicodeDecodeError:
             continue
-    return raw.decode("utf-8", errors="replace")
+
+    if not candidates:
+        return raw.decode("utf-8", errors="replace")
+    if len(candidates) == 1:
+        return next(iter(candidates.values()))
+
+    trad_hits = _count_markers(candidates["cp950"], _TRAD_MARKERS)
+    simp_hits = _count_markers(candidates["gb18030"], _SIMP_MARKERS)
+    if trad_hits > simp_hits:
+        return candidates["cp950"]
+    return candidates["gb18030"]
 
 
 def classify_log_level(line: str, default: LogLevel = LogLevel.INFO) -> LogLevel:
@@ -73,23 +111,40 @@ class LogTailer:
         self._offset: int = 0
         self._pending_bytes: bytes = b""
         self._initial_files: dict[str, int] = {}
+        self._file_offsets: dict[str, int] = {}
+
+    def _iter_glob_patterns(self) -> list[str]:
+        patterns: list[str] = []
+        for raw_part in re.split(r"[;\r\n]+", self.pattern):
+            part = raw_part.strip()
+            if not part:
+                continue
+            pat = Path(part)
+            if pat.is_absolute():
+                patterns.append(str(pat))
+            elif self.base_dir:
+                patterns.append(str(Path(self.base_dir) / part))
+            else:
+                patterns.append(part)
+        return patterns
 
     def _resolve_glob_pattern(self) -> str:
-        pat = Path(self.pattern)
-        if pat.is_absolute():
-            return str(pat)
-        if self.base_dir:
-            return str(Path(self.base_dir) / self.pattern)
-        return self.pattern
+        patterns = self._iter_glob_patterns()
+        return patterns[0] if patterns else ""
 
     def _find_latest_file(self) -> Optional[Path]:
-        full_pattern = self._resolve_glob_pattern()
-        matches = glob.glob(full_pattern, recursive=True)
+        seen: set[str] = set()
         files: list[tuple[float, Path]] = []
-        for match in matches:
-            p = Path(match)
-            if p.is_file():
+        for full_pattern in self._iter_glob_patterns():
+            for match in glob.glob(full_pattern, recursive=True):
+                p = Path(match)
+                if not p.is_file():
+                    continue
                 try:
+                    key = str(p.resolve())
+                    if key in seen:
+                        continue
+                    seen.add(key)
                     files.append((p.stat().st_mtime, p))
                 except OSError:
                     continue
@@ -99,12 +154,15 @@ class LogTailer:
         return files[-1][1]
 
     def _snapshot_existing_files(self) -> None:
-        full_pattern = self._resolve_glob_pattern()
-        for match in glob.glob(full_pattern, recursive=True):
-            p = Path(match)
-            if p.is_file():
+        for full_pattern in self._iter_glob_patterns():
+            for match in glob.glob(full_pattern, recursive=True):
+                p = Path(match)
+                if not p.is_file():
+                    continue
                 try:
-                    self._initial_files[str(p.resolve())] = p.stat().st_size
+                    resolved_key = str(p.resolve())
+                    if resolved_key not in self._initial_files:
+                        self._initial_files[resolved_key] = p.stat().st_size
                 except OSError:
                     continue
         latest = self._find_latest_file()
@@ -113,9 +171,10 @@ class LogTailer:
             self._offset = self._initial_files.get(str(latest.resolve()), 0)
 
     def start(self) -> None:
-        if not self.pattern:
+        if not self._iter_glob_patterns():
             return
         self._pending_bytes = b""
+        self._file_offsets = {}
         self._snapshot_existing_files()
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._run_loop, name="LogTailer", daemon=True)
@@ -196,10 +255,12 @@ class LogTailer:
             if self._current_file is not None:
                 self._drain_file(self._current_file, drain_all=True)
                 self._flush_pending()
+                self._file_offsets[str(self._current_file.resolve())] = self._offset
             resolved_key = str(latest.resolve())
             self._current_file = latest
-            # 若是啟動後新建立的日誌檔，從頭讀取；若是既有檔案，從基準偏移繼續讀
-            self._offset = self._initial_files.get(resolved_key, 0)
+            # 讀過的檔案從上次位置續讀（多路徑日誌會來回切換）；
+            # 否則新建立的日誌檔從頭讀取，既有檔案從基準偏移讀
+            self._offset = self._file_offsets.get(resolved_key, self._initial_files.get(resolved_key, 0))
 
         self._drain_file(self._current_file, drain_all=False)
 

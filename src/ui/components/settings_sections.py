@@ -10,6 +10,7 @@ import customtkinter as ctk
 from src.core.notifier import send_discord_webhook, send_telegram_message
 from src.models import AppSettings
 from src.ui import theme
+from src.ui.ui_dispatch import post_to_ui, run_if_alive
 from src.utils.win_admin import is_admin
 
 
@@ -518,17 +519,14 @@ class NotificationSection:
                 description="這是一則來自 Nexora 的測試通知。\n未來任務完成、失敗或 Watchdog 超時時將會自動推播至此頻道。",
                 color=0x3B82F6,
             )
-            if self._host.winfo_exists():
-                self._host.after(
-                    0,
-                    lambda: (
-                        self.dc_test_btn.configure(state="normal", text="📨 發送測試"),
-                        self._on_status_feedback(
-                            ("✅ " if ok else "❌ ") + msg,
-                            theme.SUCCESS if ok else theme.DANGER,
-                        ),
-                    ),
+            def _apply() -> None:
+                self.dc_test_btn.configure(state="normal", text="📨 發送測試")
+                self._on_status_feedback(
+                    ("✅ " if ok else "❌ ") + msg,
+                    theme.SUCCESS if ok else theme.DANGER,
                 )
+
+            post_to_ui(lambda: run_if_alive(self._host, _apply))
 
         threading.Thread(target=_worker, name="TestDiscord", daemon=True).start()
 
@@ -549,16 +547,13 @@ class NotificationSection:
                 chat_id,
                 "✅ Nexora 通知測試成功！\n未來任務完成、失敗或 Watchdog 超時時將會自動推播至此對話。",
             )
-            if self._host.winfo_exists():
-                self._host.after(
-                    0,
-                    lambda: (
-                        self.tg_test_btn.configure(state="normal", text="📨 發送測試"),
-                        self._on_status_feedback(
-                            ("✅ " if ok else "❌ ") + msg,
-                            theme.SUCCESS if ok else theme.DANGER,
-                        ),
-                    ),
+            def _apply() -> None:
+                self.tg_test_btn.configure(state="normal", text="📨 發送測試")
+                self._on_status_feedback(
+                    ("✅ " if ok else "❌ ") + msg,
+                    theme.SUCCESS if ok else theme.DANGER,
                 )
+
+            post_to_ui(lambda: run_if_alive(self._host, _apply))
 
         threading.Thread(target=_worker, name="TestTelegram", daemon=True).start()

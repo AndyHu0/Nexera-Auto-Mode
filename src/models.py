@@ -122,6 +122,7 @@ class TaskConfig:
     run_as_admin: bool = False
     log_watch_pattern: str = ""
     timeout_minutes: int = 40  # Watchdog 單次執行最大分鐘數（0 表示不限時）
+    stall_timeout_minutes: int = 0  # 日誌靜默防卡死分鐘數（0 表示停用）
     post_kill_processes: str = ""  # 選填：結束或超時後主動清理之殘留進程名，逗號分隔（如 YuanShen.exe）
     notes: str = ""
     catalog_id: Optional[str] = None
@@ -233,6 +234,10 @@ class TaskConfig:
             filtered["timeout_minutes"] = max(0, min(720, int(filtered.get("timeout_minutes", 40))))
         except (TypeError, ValueError):
             filtered["timeout_minutes"] = 40
+        try:
+            filtered["stall_timeout_minutes"] = max(0, min(180, int(filtered.get("stall_timeout_minutes", 0))))
+        except (TypeError, ValueError):
+            filtered["stall_timeout_minutes"] = 0
         return cls(**filtered)
 
 
