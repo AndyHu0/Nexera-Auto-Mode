@@ -25,14 +25,52 @@ _SUCCESS_RE = re.compile(
 )
 
 
+# 繁體（Big5 / cp950）與簡體（GBK / GB18030）各自常見、且彼此不同形的字，用來判斷中文日誌的實際編碼。
+# 注意：GB18030 幾乎能解碼所有 Big5 位元組，因此「能否解碼」無法區分兩者，必須以字形命中數決定。
+_TRAD_MARKERS = frozenset(
+    "這們說來時為與對後會過還經發開關進應請錯誤處務設檔網戲載視數據啟動執點體機單獲從將個車門題實見無萬號區頭錄問間讀寫決況內條運種態話聽雲認離專續導線紅藍讓總龍亂華義組兩價"
+    "顯檢測遊戲資訊產載還沒關閉確認預設儲存紀錄聯繫鍵盤視"
+)
+_SIMP_MARKERS = frozenset(
+    "这们说来时为与对后会过还经发开关进应请错误处务设档网戏载视数据启动执点体机单获从将个车门题实见无万号区头录问间读写决况内条运种态话听云认离专续导线红蓝让总龙乱华义组两价"
+    "显检测游戏资讯产载还没关闭确认预设储存记录联系键盘标视"
+)
+
+
+def _count_markers(text: str, markers: frozenset[str]) -> int:
+    return sum(1 for ch in text if ch in markers)
+
+
 def decode_bytes(raw: bytes) -> str:
-    """以常見 Windows/中文工具編碼順序解碼位元組。"""
-    for enc in ("utf-8", "gb18030", "cp950"):
+    """解碼一行日誌位元組：UTF-8 優先；中文位元組則在 Big5 與 GBK/GB18030 之間依字形命中數擇優。
+
+    - UTF-8 嚴格解碼成功即採用（多位元組序列在 Big5/GBK 中極少能完整通過）。
+    - 其餘情況同時嘗試 cp950（Big5）與 gb18030（GBK 超集）：
+      Big5 文字的繁體特徵字多於簡體特徵字時採用 cp950，否則採用 gb18030（沿用舊版 GBK 行為）。
+    - 任何候選都無法嚴格解碼時，以 UTF-8 替換字元保底，不拋出例外。
+    """
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+
+    candidates: dict[str, str] = {}
+    for enc in ("cp950", "gb18030"):
         try:
-            return raw.decode(enc)
+            candidates[enc] = raw.decode(enc)
         except UnicodeDecodeError:
             continue
-    return raw.decode("utf-8", errors="replace")
+
+    if not candidates:
+        return raw.decode("utf-8", errors="replace")
+    if len(candidates) == 1:
+        return next(iter(candidates.values()))
+
+    trad_hits = _count_markers(candidates["cp950"], _TRAD_MARKERS)
+    simp_hits = _count_markers(candidates["gb18030"], _SIMP_MARKERS)
+    if trad_hits > simp_hits:
+        return candidates["cp950"]
+    return candidates["gb18030"]
 
 
 def classify_log_level(line: str, default: LogLevel = LogLevel.INFO) -> LogLevel:

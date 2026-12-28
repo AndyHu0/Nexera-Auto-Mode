@@ -14,6 +14,7 @@ from src.models import AppSettings
 from src.storage import ConfigStorage
 from src.ui import icons, theme
 from src.ui.components.settings_sections import add_divider, create_section_card
+from src.ui.ui_dispatch import post_to_ui, run_if_alive
 from src.ui.views.tool_hub_view import CatalogToolRow
 from src.utils.win_admin import open_in_explorer
 
@@ -277,25 +278,23 @@ class ToolsSection:
                     custom_name=src.name,
                     custom_game="其他遊戲",
                 )
-                if self._host.winfo_exists():
-                    self._host.after(
-                        0,
-                        lambda: (
-                            self._on_tasks_mutated(),
-                            messagebox.showinfo(
-                                "收納成功",
-                                f"已收納至 tools/ 並建立可攜式任務「{task.name}」！",
-                                parent=self._host.winfo_toplevel(),
-                            ),
-                        ),
+                def _on_success() -> None:
+                    self._on_tasks_mutated()
+                    messagebox.showinfo(
+                        "收納成功",
+                        f"已收納至 tools/ 並建立可攜式任務「{task.name}」！",
+                        parent=self._host.winfo_toplevel(),
                     )
+
+                post_to_ui(lambda: run_if_alive(self._host, _on_success))
             except Exception as exc:
                 err = str(exc)
-                if self._host.winfo_exists():
-                    self._host.after(
-                        0,
+                post_to_ui(
+                    lambda: run_if_alive(
+                        self._host,
                         lambda: messagebox.showerror("收納失敗", err, parent=self._host.winfo_toplevel()),
                     )
+                )
             finally:
                 self._custom_import_busy = False
 

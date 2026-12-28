@@ -400,15 +400,31 @@ class TaskManager:
             return True, f"已啟動「{task.name}」。"
 
     def enqueue_tasks(self, task_ids: list[str], reason: str = "排程") -> int:
-        """依序將多個任務排入執行（第一個可直接啟動，其餘依序排隊）。"""
+        """批次啟動多個任務（排程觸發與「全部執行」共用，行為與手動啟動一致地受 serialize_execution 控制）。
+
+        - 開啟防衝突排隊：第一個可直接啟動，其餘依序排入佇列，沿用冷卻與先進先出順序。
+        - 關閉防衝突排隊：每個任務各自立即啟動（與 start_task 手動啟動相同），不進入佇列。
+        """
         enqueued = 0
         with self._lock:
+            serialize = self.settings.serialize_execution
             for tid in task_ids:
                 task = self._tasks.get(tid)
                 if task is None:
                     continue
                 current = self._statuses.get(tid, TaskStatus.IDLE)
                 if current in {TaskStatus.RUNNING, TaskStatus.STOPPING, TaskStatus.QUEUED}:
+                    continue
+
+                if not serialize:
+                    self._append_log_locked(
+                        tid,
+                        f"由「{reason}」觸發啟動（已關閉防衝突排隊，與其他任務並行）。",
+                        source="system",
+                        level=LogLevel.SYSTEM,
+                    )
+                    self._launch_now_locked(task)
+                    enqueued += 1
                     continue
 
                 if enqueued == 0 and not self._must_queue_locked():
